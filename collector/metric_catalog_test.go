@@ -516,9 +516,9 @@ func descName(m prometheus.Metric) string {
 // running unless it is turned off.
 //
 // The claim lives in the Availability row of each collector's section, as one
-// of two fixed sentences. A section whose row says neither is reported rather
-// than skipped, because a collector with nothing said about it is the state
-// this check exists to stop.
+// of two fixed sentences. A section whose row says neither is absent from what
+// comes back, and the caller is what reports that, because the first version
+// of this said a missing statement was reported and nothing reported it.
 func catalogDefaultStates(t *testing.T) map[string]bool {
 	t.Helper()
 	body, err := os.ReadFile(catalogPath)
@@ -553,6 +553,12 @@ func catalogDefaultStates(t *testing.T) map[string]bool {
 // code. Whether its collector runs unless an operator turns it off was not,
 // and it drifted: stat_wal_receiver was switched on in PR 20 and its entry
 // went on saying it was off, which ChatGPT found by reading the two.
+//
+// It checks three things, and the first version checked only the second. A
+// collector whose section states no default fails, which is what stops this
+// protecting two entries while reading as though it protects them all. A
+// statement that disagrees with the registration fails. And a statement about
+// something that is not a registered collector fails.
 func TestCatalogRecordsWhetherACollectorRunsByDefault(t *testing.T) {
 	stated := catalogDefaultStates(t)
 	if len(stated) == 0 {
@@ -562,8 +568,7 @@ func TestCatalogRecordsWhetherACollectorRunsByDefault(t *testing.T) {
 	for name, enabled := range collectorDefaults {
 		said, ok := stated[name]
 		if !ok {
-			// Not every collector has a section yet, and a missing section is
-			// the coverage check's business rather than this one's.
+			t.Errorf("the catalogue's %s section says nothing about whether it runs by default", name)
 			continue
 		}
 		if said != enabled {

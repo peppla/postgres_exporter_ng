@@ -219,9 +219,9 @@ Writing a capacity without `idle` is refused at startup. Nothing would ever
 release a place, so the first names to arrive would hold theirs for the life of
 the process and every later one would be refused for as long as it ran. Writing
 `idle` on its own is allowed: it releases what has gone quiet without refusing
-anything. Writing any of the three as zero is refused, because a capacity of
-zero would admit nothing and an idle timeout of zero would release everything
-at once, and neither is what the key is for.
+anything. Writing any of the three as zero is refused. An omitted capacity
+means no limit and an omitted `idle` means nothing is released, so a zero
+written out would say one thing and mean the other.
 
 ### monitoring
 

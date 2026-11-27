@@ -90,10 +90,11 @@ func (s State) Slots() slots.Limits {
 
 // Validate rejects what only this form can see.
 //
-// An explicit zero is rejected: a capacity of zero would admit nothing and an
-// idle timeout of zero would release everything at once. The admission reads
-// an omitted key and an explicit zero as the same value, so the rejection has
-// to happen here, where the pointers still separate them.
+// An explicit zero is rejected. The admission reads zero as no limit for a
+// capacity and as no release for the idle timeout, which is what an omitted
+// key means, so a zero written out would say one thing and mean the other. By
+// the time the admission sees it the two are the same value, which is why the
+// rejection belongs here, where the pointers still separate them.
 //
 // Everything else about these values is checked by the admission's own rule,
 // so the file and the code that reads it cannot disagree.
