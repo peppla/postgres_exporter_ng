@@ -549,10 +549,11 @@ func catalogDefaultStates(t *testing.T) map[string]bool {
 // TestCatalogRecordsWhetherACollectorRunsByDefault is the drift this file did
 // not watch for.
 //
-// Every other claim the catalogue makes about a metric is checked against the
-// code. Whether its collector runs unless an operator turns it off was not,
-// and it drifted: stat_wal_receiver was switched on in PR 20 and its entry
-// went on saying it was off, which ChatGPT found by reading the two.
+// The names, the types, the labels and now the default declarations are
+// checked against the code. The measurement descriptions, the availability
+// notes and the lifecycle statements are not, and are kept true by review
+// alone, which is how one of them went six days stale: stat_wal_receiver was
+// switched on in PR 20 and its entry went on saying it was off.
 //
 // It checks three things, and the first version checked only the second. A
 // collector whose section states no default fails, which is what stops this
