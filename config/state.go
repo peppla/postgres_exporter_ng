@@ -40,7 +40,7 @@
 // newcomer.
 //
 // Every key is optional. With the whole section left out nothing is refused
-// and nothing is released, which is what this exporter does today: the three
+// and nothing is released, which is what this exporter does today. The three
 // values are an operational decision that has not been made, and leaving them
 // out is how it behaves until it is.
 
@@ -56,10 +56,10 @@ import (
 
 // State is the state section of the configuration file.
 //
-// Every field is a pointer, so a key left out and a key written as zero stay
-// different. `profiles: 0` is a mistake worth reporting, and with a plain int
-// it would be indistinguishable from an omitted key and would quietly mean no
-// limit at all, which is the opposite of what writing a zero looks like.
+// Every field is a pointer so that an omitted key and an explicit zero stay
+// distinguishable. An omitted capacity imposes no admission limit. An explicit
+// zero is rejected. With a plain int the two would arrive the same way and the
+// rejection could not be written.
 type State struct {
 	Profiles         *int            `yaml:"profiles"`
 	ProbeConnections *int            `yaml:"probe_connections"`
@@ -69,8 +69,8 @@ type State struct {
 // Slots is what the file said, as the admission reads it.
 //
 // There is nothing to overlay onto. Unlike the budget, these have no approved
-// defaults to fall back to, so a key left out stays zero and zero is what the
-// admission reads as no limit configured.
+// defaults, so an omitted key stays zero and the admission reads zero as no
+// limit configured.
 //
 // It does not validate. The caller validates once, by the same rule the
 // admission itself is written against.
@@ -88,12 +88,12 @@ func (s State) Slots() slots.Limits {
 	return out
 }
 
-// Validate reports what only this form can see.
+// Validate rejects what only this form can see.
 //
-// A number written as zero is a mistake. Read as a limit it means no limit,
-// which is the opposite of what writing a zero looks like, and the admission
-// cannot tell it from a key left out because by then both are zero. Only the
-// pointer knows, so only here can it be said.
+// An explicit zero is rejected: a capacity of zero would admit nothing and an
+// idle timeout of zero would release everything at once. The admission reads
+// an omitted key and an explicit zero as the same value, so the rejection has
+// to happen here, where the pointers still separate them.
 //
 // Everything else about these values is checked by the admission's own rule,
 // so the file and the code that reads it cannot disagree.
@@ -106,7 +106,7 @@ func (s State) Validate() error {
 		{"probe_connections", s.ProbeConnections},
 	} {
 		if named.value != nil && *named.value == 0 {
-			return fmt.Errorf("state.%s is 0: write a number of at least 1, or leave the key out to set no limit", named.key)
+			return fmt.Errorf("state.%s is 0: write a number of at least 1, or leave the key out to impose no limit", named.key)
 		}
 	}
 	if s.Idle != nil && time.Duration(*s.Idle) == 0 {
