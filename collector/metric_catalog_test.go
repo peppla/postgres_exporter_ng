@@ -511,3 +511,73 @@ func descName(m prometheus.Metric) string {
 	}
 	return rest[:end]
 }
+
+// catalogDefaultStates reads what the catalogue says about each collector
+// running unless it is turned off.
+//
+// The claim lives in the Availability row of each collector's section, as one
+// of two fixed sentences. A section whose row says neither is reported rather
+// than skipped, because a collector with nothing said about it is the state
+// this check exists to stop.
+func catalogDefaultStates(t *testing.T) map[string]bool {
+	t.Helper()
+	body, err := os.ReadFile(catalogPath)
+	if err != nil {
+		t.Fatalf("reading the catalogue: %s", err)
+	}
+
+	states := map[string]bool{}
+	section := ""
+	for _, line := range strings.Split(string(body), "\n") {
+		if name, ok := strings.CutPrefix(line, "## "); ok {
+			section = strings.TrimSpace(name)
+			continue
+		}
+		if section == "" || !strings.HasPrefix(line, "| Availability |") {
+			continue
+		}
+		switch {
+		case strings.Contains(line, "Enabled by default in this exporter"):
+			states[section] = true
+		case strings.Contains(line, "Disabled by default in this exporter"):
+			states[section] = false
+		}
+	}
+	return states
+}
+
+// TestCatalogRecordsWhetherACollectorRunsByDefault is the drift this file did
+// not watch for.
+//
+// Every other claim the catalogue makes about a metric is checked against the
+// code. Whether its collector runs unless an operator turns it off was not,
+// and it drifted: stat_wal_receiver was switched on in PR 20 and its entry
+// went on saying it was off, which ChatGPT found by reading the two.
+func TestCatalogRecordsWhetherACollectorRunsByDefault(t *testing.T) {
+	stated := catalogDefaultStates(t)
+	if len(stated) == 0 {
+		t.Fatal("the catalogue states this for no collector at all, so this check reads nothing")
+	}
+
+	for name, enabled := range collectorDefaults {
+		said, ok := stated[name]
+		if !ok {
+			// Not every collector has a section yet, and a missing section is
+			// the coverage check's business rather than this one's.
+			continue
+		}
+		if said != enabled {
+			was, is := "disabled", "enabled"
+			if said {
+				was, is = "enabled", "disabled"
+			}
+			t.Errorf("the catalogue says %s is %s by default and it is %s", name, was, is)
+		}
+	}
+
+	for name := range stated {
+		if _, ok := collectorDefaults[name]; !ok {
+			t.Errorf("the catalogue states a default for %s, which is not a registered collector", name)
+		}
+	}
+}

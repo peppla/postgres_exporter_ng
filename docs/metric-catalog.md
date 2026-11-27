@@ -652,7 +652,7 @@ The WAL receiver on a standby.
 | Labels | `upstream_host`, `slot_name`, `status` |
 | Cardinality | one series per metric on a standby, none on a primary |
 | Reset | the LSNs are taken modulo 2^52 before publishing, so they wrap, and a wrap looks like a counter reset |
-| Availability | all versions. Publishes nothing on a primary, where `pg_stat_wal_receiver` is empty, and nothing on Aurora. Disabled by default in this exporter. A row with any NULL in it is skipped entirely |
+| Availability | all versions. Publishes nothing on a primary, where `pg_stat_wal_receiver` is empty, and nothing on Aurora. Enabled by default in this exporter. A row with any NULL in it is skipped entirely |
 | Partial failure | the collector fails as a unit |
 
 The LSN and time metrics are published as counters. A timestamp is not a
