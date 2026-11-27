@@ -35,6 +35,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"sort"
 	"strconv"
 	"sync"
 	"testing"
@@ -536,5 +537,76 @@ func TestAClusterOnlyScrapeThatCannotConnectCountsNothing(t *testing.T) {
 	if len(out["pg_collector_database_error"]) != 1 {
 		t.Errorf("%d error series for a connection that failed, want 1",
 			len(out["pg_collector_database_error"]))
+	}
+}
+
+// visitRecorder records how many times it was run and against which
+// database.
+type visitRecorder struct {
+	mtx  sync.Mutex
+	runs []string
+}
+
+func (c *visitRecorder) Update(_ context.Context, inst *instance, _ chan<- prometheus.Metric) error {
+	c.mtx.Lock()
+	defer c.mtx.Unlock()
+	name, _ := config.DatabaseFromDSN(inst.dsn)
+	c.runs = append(c.runs, name)
+	return nil
+}
+
+func (c *visitRecorder) seen() []string {
+	c.mtx.Lock()
+	defer c.mtx.Unlock()
+	out := append([]string(nil), c.runs...)
+	sort.Strings(out)
+	return out
+}
+
+// TestAClusterCollectorRunsOnceAcrossTheFanOut is the acceptance item that
+// cluster metrics are collected once per monitored server.
+//
+// Nothing asserted it. The checks nearby say a cluster-only scrape runs no
+// catalogue query and covers no databases, which is about the coverage
+// denominator, and that a database-scoped collector reaches every database.
+// Neither counts how many times a cluster-scoped collector runs while the
+// fan-out is visiting databases, and a collector that ran once per database
+// would publish the server's numbers several times over and pass both.
+func TestAClusterCollectorRunsOnceAcrossTheFanOut(t *testing.T) {
+	stubServer(t, catalogueOf("app", "other", "third"))
+	withScopedCollector(t, "outcome_cluster", scopeCluster)
+	withScopedCollector(t, "outcome_local", scopeDatabase)
+
+	cluster := &visitRecorder{}
+	local := &visitRecorder{}
+	collectEngine(t, engineOn(
+		map[string]Collector{"outcome_cluster": cluster, "outcome_local": local},
+		dbselect.Absent(), dbselect.Absent()))
+
+	if runs := cluster.seen(); len(runs) != 1 {
+		t.Errorf("the cluster collector ran %d times across three databases: %v", len(runs), runs)
+	}
+	// The database-scoped one is the control. Without it a cluster collector
+	// that never ran at all would pass the check above.
+	if runs := local.seen(); len(runs) != 3 {
+		t.Errorf("the database collector ran %d times, want one per database: %v", len(runs), runs)
+	}
+}
+
+// TestAClusterCollectorRunsOnTheConfiguredConnection says which connection it
+// is, since once is only the right number if it is once on the right one.
+func TestAClusterCollectorRunsOnTheConfiguredConnection(t *testing.T) {
+	stubServer(t, catalogueOf("app", "other"))
+	withScopedCollector(t, "outcome_cluster", scopeCluster)
+
+	cluster := &visitRecorder{}
+	e := engineOn(map[string]Collector{"outcome_cluster": cluster},
+		dbselect.Absent(), dbselect.Absent())
+	collectEngine(t, e)
+
+	control, _ := config.DatabaseFromDSN(e.instance.dsn)
+	runs := cluster.seen()
+	if len(runs) != 1 || runs[0] != control {
+		t.Errorf("the cluster collector ran on %v, want once on the configured connection %q", runs, control)
 	}
 }
