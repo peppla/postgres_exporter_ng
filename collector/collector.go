@@ -42,7 +42,12 @@ var (
 	initiatedCollectors    = make(map[string]Collector)
 	collectorState         = make(map[string]*bool)
 	collectorScopes        = make(map[string]collectorScope)
-	forcedCollectors       = map[string]bool{} // collectors which have been explicitly enabled or disabled
+	// collectorDefaults is whether each collector runs unless an operator
+	// turns it off. Kept because the catalogue states it for every collector
+	// and nothing compared the two, so it drifted: stat_wal_receiver was
+	// switched on in PR 20 and its catalogue entry went on saying it was off.
+	collectorDefaults = make(map[string]bool)
+	forcedCollectors  = map[string]bool{} // collectors which have been explicitly enabled or disabled
 )
 
 const (
@@ -236,6 +241,7 @@ func registerCollector(name string, isDefaultEnabled bool, scope collectorScope,
 	flag := kingpin.Flag(flagName, flagHelp).Default(defaultValue).Action(collectorFlagAction(name)).Bool()
 	collectorState[name] = flag
 	collectorScopes[name] = scope
+	collectorDefaults[name] = isDefaultEnabled
 
 	// Register the create function for this collector
 	factories[name] = createFunc

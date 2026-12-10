@@ -192,11 +192,11 @@ state:
 | `probe_connections` | none | distinct `/probe` targets whose history and schedule are kept | restart |
 | `idle` | none | how long a profile or probe connection keeps its place without being asked for | restart |
 
-**There is no default.** With the section left out, nothing is refused and
-nothing is released, and the state behind profiles and probe connections grows
-for as long as the process runs. The three values are an operational decision
-that has not been made, and leaving them out is how this exporter behaves
-until it is.
+None of the three has a default. With the section left out, nothing is refused
+and nothing is released, and the state behind profiles and probe connections
+grows for as long as the process runs. The three values are an operational
+decision that has not been made, and leaving them out is how this exporter
+behaves until it is.
 
 A name that has a place keeps it until it goes quiet for longer than `idle`. A
 name arriving when every place is taken is refused before any SQL runs, with
@@ -215,12 +215,13 @@ the window loses its place between its own requests, every time, and then
 competes for admission like a newcomer, so `idle` belongs above the longest
 interval anything scrapes this exporter at.
 
-Writing a limit without `idle` is refused at startup. Nothing would ever
+Writing a capacity without `idle` is refused at startup. Nothing would ever
 release a place, so the first names to arrive would hold theirs for the life of
 the process and every later one would be refused for as long as it ran. Writing
 `idle` on its own is allowed: it releases what has gone quiet without refusing
-anything. Writing any of the three as zero is refused, because read as a limit
-a zero means no limit, which is the opposite of what writing one looks like.
+anything. Writing any of the three as zero is refused. An omitted capacity
+means no limit and an omitted `idle` means nothing is released, so a zero
+written out would say one thing and mean the other.
 
 ### monitoring
 
