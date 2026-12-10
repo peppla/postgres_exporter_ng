@@ -87,6 +87,17 @@ const (
 	Context Kind = "context"
 )
 
+// Why a slot was released, which the owner of the state behind it is told so
+// it can say which of the two happened.
+const (
+	// ReasonIdle is a name nobody has asked about for longer than the window.
+	// What it was keeping is history that stopped being read.
+	ReasonIdle = "went quiet"
+	// ReasonUnreached is a name whose only request never reached the server.
+	// What it was keeping was never about anything.
+	ReasonUnreached = "never reached its server"
+)
+
 // Key is one thing admitted.
 type Key struct {
 	Kind Kind
@@ -140,15 +151,17 @@ type Store struct {
 	// system clock that steps does not release a slot early or hold one
 	// forever.
 	now func() time.Time
-	// onRelease is told about a slot that went idle, so its owner can drop
-	// what that name alone was keeping.
+	// onRelease is told about a slot that is going, and why, so its owner can
+	// drop what that name alone was keeping. The reason is passed because the
+	// two ways a slot goes are not the same event: one name went quiet for
+	// longer than the window, and the other never reached its server at all.
 	//
 	// It is handed the names that still hold a slot, because it runs with
 	// this store's lock held and so cannot ask. Asking would mean reaching
 	// back into here from the stores it is about to change, and those are the
 	// stores this call reaches into, which is the pair of orders a deadlock
 	// is made of.
-	onRelease func(k Key, stillHeld map[Key]struct{})
+	onRelease func(k Key, reason string, stillHeld map[Key]struct{})
 }
 
 type slot struct {
@@ -157,10 +170,15 @@ type slot struct {
 	inFlight int
 	// used is when a request last asked for this slot.
 	used time.Time
+	// admits counts every request ever admitted under this name, including
+	// the one that created it. One means no request but its first has used
+	// it, which is what lets that request take it back when its work never
+	// reached a server.
+	admits int
 }
 
 // New returns a store. onRelease may be nil.
-func New(l Limits, onRelease func(k Key, stillHeld map[Key]struct{})) *Store {
+func New(l Limits, onRelease func(k Key, reason string, stillHeld map[Key]struct{})) *Store {
 	return &Store{limits: l, slots: map[Key]*slot{}, now: time.Now, onRelease: onRelease}
 }
 
@@ -211,6 +229,11 @@ func (s *Store) admit(keys []Key) (release func(), refused Key, ok bool) {
 			}
 			if held, ok := s.slots[k]; ok && held.inFlight > 0 {
 				held.inFlight--
+				// The admission goes back with the hold. A refused request
+				// was never admitted under this name, and leaving the count
+				// raised would tell the name's own creator that someone else
+				// had used it.
+				held.admits--
 			}
 		}
 	}
@@ -224,6 +247,7 @@ func (s *Store) admit(keys []Key) (release func(), refused Key, ok bool) {
 
 		if held, ok := s.slots[k]; ok {
 			held.inFlight++
+			held.admits++
 			held.used = now
 			taken = append(taken, k)
 			continue
@@ -232,7 +256,7 @@ func (s *Store) admit(keys []Key) (release func(), refused Key, ok bool) {
 			rollback()
 			return func() {}, k, false
 		}
-		s.slots[k] = &slot{inFlight: 1, used: now}
+		s.slots[k] = &slot{inFlight: 1, used: now, admits: 1}
 		created[k] = struct{}{}
 		taken = append(taken, k)
 	}
@@ -271,7 +295,7 @@ func (s *Store) admitNew(k Key, now time.Time) bool {
 	if len(idle) == 0 {
 		return false
 	}
-	s.retire(idle[0])
+	s.retire(idle[0], ReasonIdle)
 	return true
 }
 
@@ -287,7 +311,7 @@ func (s *Store) admitNew(k Key, now time.Time) bool {
 // The lock order is this one first. What a release does is reach into the
 // stores that hold records and schedules, and nothing in those reaches back
 // here, so there is no second order for the two to be taken in.
-func (s *Store) retire(k Key) {
+func (s *Store) retire(k Key, reason string) {
 	delete(s.slots, k)
 	if s.onRelease == nil {
 		return
@@ -296,7 +320,7 @@ func (s *Store) retire(k Key) {
 	for name := range s.slots {
 		held[name] = struct{}{}
 	}
-	s.onRelease(k, held)
+	s.onRelease(k, reason, held)
 }
 
 // idleOf returns the slots of one kind that nothing is holding and that have
@@ -341,9 +365,44 @@ func (s *Store) Sweep() int {
 		going = append(going, s.idleOf(kind, now)...)
 	}
 	for _, k := range going {
-		s.retire(k)
+		s.retire(k, ReasonIdle)
 	}
 	return len(going)
+}
+
+// Withdraw gives back a slot that one request alone has ever been admitted
+// under and that nothing is holding now, and says whether it went.
+//
+// For a request whose work never reached a server. A slot and the schedules
+// behind it are what this process remembers about a target, and there is
+// nothing to remember about a server nobody connected to, so the request that
+// minted them takes them back on its way out rather than leaving them for the
+// idle window.
+//
+// Two conditions, and the fix is wrong without either. Nothing holding it,
+// because a request running alongside this one may be succeeding on the same
+// name where this one failed, and that request's state is not this one's to
+// discard. One admission ever, because a name an earlier request established
+// belongs to that request: a server that answered an hour ago and is
+// unreachable now keeps its place in the rotation, and what releases that is
+// the window, not this.
+//
+// The caller has to have given its own hold back first, or the first
+// condition refuses every call. In the request handlers that is a defer
+// registered before the one that releases the hold, so it runs after it.
+func (s *Store) Withdraw(k Key) bool {
+	if s == nil {
+		return false
+	}
+	s.mtx.Lock()
+	defer s.mtx.Unlock()
+
+	held, ok := s.slots[k]
+	if !ok || held.inFlight > 0 || held.admits != 1 {
+		return false
+	}
+	s.retire(k, ReasonUnreached)
+	return true
 }
 
 // While runs f with the slots held still, handing it a way to ask what holds

@@ -43,9 +43,12 @@ import (
 // handlerWithSlots builds the real handler over an address nothing answers on,
 // with the profile admission set to a stated number.
 //
-// Nothing has to answer. What is under test happens before any SQL, so a
-// request that is admitted fails to connect and still returns 200 with its
-// diagnostics, and a request that is refused returns 503 without trying.
+// Nothing answers, and that now decides something. A request that is admitted
+// fails to connect, returns 200 with its diagnostics, and gives its slot back
+// on the way out, because a server nobody reached is not a server there is
+// anything to remember about. So a test that wants to watch the endpoint
+// refuse has to hold the slot itself, with occupied below, rather than taking
+// it by sending a request first.
 func handlerWithSlots(t *testing.T, l slots.Limits) (http.Handler, Stores) {
 	t.Helper()
 	// Collector flags are kingpin flags, and their pointers hold false until
@@ -61,6 +64,25 @@ func handlerWithSlots(t *testing.T, l slots.Limits) (http.Handler, Stores) {
 		limits, NewCollectionGate(limits), querycache.New(), stores,
 		dbselect.Absent(), dbselect.Absent())
 	return h, stores
+}
+
+// occupied takes a profile slot under a name of its own and holds it for the
+// rest of the test.
+//
+// This is what the refusal message describes: a slot held by a profile that
+// is still being scraped. Holding it here rather than through an earlier
+// request makes the test say that, and it is the only way to say it without a
+// server, since a request that reaches no server keeps nothing.
+func occupied(t *testing.T, stores Stores) {
+	t.Helper()
+	release, _, ok := stores.Slots.Admit(slots.Key{
+		Kind: slots.Profile,
+		Name: "collector:a profile this test is holding",
+	})
+	if !ok {
+		t.Fatal("the test could not take the slot it means to hold")
+	}
+	t.Cleanup(release)
 }
 
 // enableDefaultCollectors applies the documented default for every collector
@@ -105,31 +127,23 @@ func profileQuery(collectors ...string) string {
 func TestAProfileBeyondTheLimitIsRefusedBeforeAnySQL(t *testing.T) {
 	h, stores := handlerWithSlots(t, slots.Limits{Profiles: 1, Idle: time.Hour})
 
-	// One distinct profile, which takes the only slot.
-	if code, body := get(t, h, profileQuery("stat_user_tables")); code != http.StatusOK {
-		t.Fatalf("the first profile was answered %d: %s", code, body)
-	}
-	// The same profile again, which is the same slot.
-	if code, body := get(t, h, profileQuery("stat_user_tables")); code != http.StatusOK {
-		t.Fatalf("the same profile was answered %d on its second request: %s", code, body)
-	}
+	// The only slot is held by something else for the whole test.
+	occupied(t, stores)
 
-	// A different set of collectors is a different profile, and there is no
-	// room for it.
 	code, body := get(t, h, profileQuery("stat_user_tables", "stat_user_indexes"))
 	if code != http.StatusServiceUnavailable {
-		t.Errorf("a second profile was answered %d, want 503: %s", code, body)
+		t.Errorf("a profile arriving with no room was answered %d, want 503: %s", code, body)
 	}
 	if !strings.Contains(body, "refused") {
 		t.Errorf("the refusal says %q, which does not say what happened", strings.TrimSpace(body))
 	}
 	if held := stores.Slots.Held(slots.Profile); held != 1 {
-		t.Errorf("%d profile slots held, want the one that was admitted", held)
+		t.Errorf("%d profile slots held, want only the one the test is holding", held)
 	}
 
-	// The admitted profile is unaffected.
-	if code, body := get(t, h, profileQuery("stat_user_tables")); code != http.StatusOK {
-		t.Errorf("the admitted profile was answered %d after another was refused: %s", code, body)
+	// The slot its holder has is unaffected by the refusal.
+	if !stores.Slots.Holds(slots.Key{Kind: slots.Profile, Name: "collector:a profile this test is holding"}) {
+		t.Error("the held slot went while a different profile was being refused")
 	}
 }
 
@@ -148,8 +162,24 @@ func TestNoProfileLimitRefusesNothing(t *testing.T) {
 			t.Errorf("%v was answered %d with no limit configured: %s", collectors, code, body)
 		}
 	}
-	if held := stores.Slots.Held(slots.Profile); held == 0 {
-		t.Error("no profile took a slot, so this says nothing about a limit not being applied")
+	if held := stores.Slots.Held(slots.Profile); held != 0 {
+		t.Errorf("%d profile slots held after four requests that reached no server", held)
+	}
+
+	// The same four requests against a configured limit with no room, so the
+	// four answered above are the limit being absent and not the requests
+	// being ones nothing would refuse.
+	limited, stores := handlerWithSlots(t, slots.Limits{Profiles: 1, Idle: time.Hour})
+	occupied(t, stores)
+	for _, collectors := range [][]string{
+		{"stat_user_tables"},
+		{"stat_user_indexes"},
+		{"stat_user_tables", "stat_user_indexes"},
+		{"stat_user_tables", "statio_user_tables"},
+	} {
+		if code, _ := get(t, limited, profileQuery(collectors...)); code != http.StatusServiceUnavailable {
+			t.Errorf("%v was answered %d with one slot configured and held", collectors, code)
+		}
 	}
 }
 
@@ -167,9 +197,7 @@ func TestNoProfileLimitRefusesNothing(t *testing.T) {
 func TestARefusedProfileIsNotRememberedAsAHolder(t *testing.T) {
 	h, stores := handlerWithSlots(t, slots.Limits{Profiles: 1, Idle: time.Hour})
 
-	if code, _ := get(t, h, profileQuery("stat_user_tables")); code != http.StatusOK {
-		t.Fatal("the first profile was refused")
-	}
+	occupied(t, stores)
 	for i := 0; i < 20; i++ {
 		if code, _ := get(t, h, profileQuery("stat_user_indexes")); code != http.StatusServiceUnavailable {
 			t.Fatalf("refusal %d was answered %d", i, code)
@@ -272,12 +300,10 @@ func TestWhatTheFileSaysReachesTheEndpoint(t *testing.T) {
 		limits, NewCollectionGate(limits), querycache.New(), stores,
 		dbselect.Absent(), dbselect.Absent())
 
-	if code, body := get(t, h, profileQuery("stat_user_tables")); code != http.StatusOK {
-		t.Fatalf("the first profile was answered %d: %s", code, body)
-	}
+	occupied(t, stores)
 	code, body := get(t, h, profileQuery("stat_user_indexes"))
 	if code != http.StatusServiceUnavailable {
-		t.Errorf("a second profile was answered %d with profiles: 1 in the file: %s", code, body)
+		t.Errorf("a profile was answered %d with profiles: 1 in the file and the slot held: %s", code, body)
 	}
 }
 

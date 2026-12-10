@@ -92,7 +92,7 @@ func NewStores() Stores {
 func NewStoresWithLimits(l slots.Limits, _ []string) Stores {
 	s := Stores{Rotation: rotation.New()}
 
-	s.Slots = slots.New(l, func(k slots.Key, _ map[slots.Key]struct{}) {
+	s.Slots = slots.New(l, func(k slots.Key, reason string, _ map[slots.Key]struct{}) {
 		switch k.Kind {
 		case slots.Profile:
 			engine, selection, ok := strings.Cut(k.Name, ":")
@@ -100,12 +100,12 @@ func NewStoresWithLimits(l slots.Limits, _ []string) Stores {
 				return
 			}
 			if schedules := s.Rotation.ForgetProfile(engine, selection); schedules > 0 {
-				level.Info(logger).Log("msg", "Released a collection profile that stopped being scraped",
+				level.Info(logger).Log("msg", "Released a collection profile", "reason", reason,
 					"engine", engine, "schedules", schedules)
 			}
 		case slots.Context:
 			if schedules := s.Rotation.ForgetContext(k.Name); schedules > 0 {
-				level.Info(logger).Log("msg", "Released a probe connection that stopped being probed",
+				level.Info(logger).Log("msg", "Released a probe connection", "reason", reason,
 					"target", k.Name, "schedules", schedules)
 			}
 		}
@@ -190,7 +190,7 @@ func Handler(logger log.Logger, dsns []string, connSema *semaphore.Weighted, glo
 			return
 		}
 
-		registry, needs, err := makeRegistry(ctx, dsns, connSema, globalCollectors, f, limits, queryCache,
+		registry, held, err := makeRegistry(ctx, dsns, connSema, globalCollectors, f, limits, queryCache,
 			stores, excludeSelection, includeSelection)
 		if err != nil {
 			// Only a request that named collectors turns a build failure into
@@ -219,7 +219,7 @@ func Handler(logger log.Logger, dsns []string, connSema *semaphore.Weighted, glo
 		// The selection was parsed and the registry built before this, so a
 		// request that was going to be refused for naming an unknown collector
 		// is still refused for that and does not reserve anything.
-		slotsHeld, refused, admitted := stores.Slots.Admit(needs...)
+		slotsHeld, refused, admitted := stores.Slots.Admit(held.needs...)
 		if !admitted {
 			profilesRejected.Inc()
 			level.Warn(logger).Log("msg", "Refused a collection profile", "profile", refused.Name)
@@ -227,9 +227,19 @@ func Handler(logger log.Logger, dsns []string, connSema *semaphore.Weighted, glo
 				http.StatusServiceUnavailable)
 			return
 		}
+		// Registered before the hold is, so it runs after the hold is given
+		// back. A slot cannot be judged unused by the request that is still
+		// holding it.
+		//
+		// A profile this request minted and never connected under describes a
+		// server nobody has spoken to. Leaving it for the idle window means
+		// anyone who can reach this endpoint can fill the store with profiles
+		// against servers that do not exist, and on a build with no limits
+		// configured the window is off and it is never swept at all.
+		defer withdrawUnreached(stores, held)
 		defer slotsHeld()
-		// After the holds are given back, so a profile this request was using
-		// is not released while it is still using it.
+		// Before the holds are given back rather than after, so a profile
+		// this request is still using is not released while it is using it.
 		defer stores.Slots.Sweep()
 
 		// Delegate http serving to Prometheus client library, which will call collector.Collect.
@@ -247,6 +257,28 @@ func Handler(logger log.Logger, dsns []string, connSema *semaphore.Weighted, glo
 
 		h.ServeHTTP(w, r)
 	})
+}
+
+// withdrawUnreached gives back what a request reserved when its work never
+// reached a server.
+//
+// Only what this request alone minted goes: the store refuses to withdraw a
+// slot another request is holding, or one that was established before this
+// request arrived. A server that answered an hour ago and is unreachable now
+// keeps its place, and what releases that is the idle window.
+//
+// The schedules behind the slot go with it, through the release the store
+// already runs when a slot is retired.
+func withdrawUnreached(stores Stores, held reservation) {
+	if held.reached != nil && held.reached() {
+		return
+	}
+	for _, k := range held.needs {
+		if stores.Slots.Withdraw(k) {
+			level.Info(logger).Log("msg", "Took back a slot reserved by a request that reached no server",
+				"kind", string(k.Kind), "name", k.Name)
+		}
+	}
 }
 
 // parseCollectFilters turns the collect[] query parameters into a Filters.
@@ -377,12 +409,27 @@ func (f Filters) postgresCollectors() []string {
 // names came from the request. Everything else is logged and the registry is
 // returned with whatever could be built, which is the behaviour a scrape has
 // always had.
-func makeRegistry(ctx context.Context, dsns []string, connSema *semaphore.Weighted, globalCollectors map[string]prometheus.Collector, filters Filters, limits budget.Limits, queryCache *querycache.Cache, stores Stores, excludeSelection, includeSelection dbselect.List) (*prometheus.Registry, []slots.Key, error) {
+// reservation is what a request has to hold while it runs, and how to ask
+// afterwards whether holding it turned out to be about anything.
+//
+// The two travel together because they answer one question between them. A
+// slot is the exporter's memory of a target, and a request that never reached
+// the server it named has nothing to remember, so what it reserved on the way
+// in goes back on the way out.
+type reservation struct {
+	// needs is every slot the request must be admitted to.
+	needs []slots.Key
+	// reached says whether a connection to the server was opened. Nil when
+	// the request reserves nothing, which is also when needs is empty.
+	reached func() bool
+}
+
+func makeRegistry(ctx context.Context, dsns []string, connSema *semaphore.Weighted, globalCollectors map[string]prometheus.Collector, filters Filters, limits budget.Limits, queryCache *querycache.Cache, stores Stores, excludeSelection, includeSelection dbselect.List) (*prometheus.Registry, reservation, error) {
 	registry := prometheus.NewRegistry()
 	// The profiles this request will keep state under. Collected while the
 	// registry is built, which runs no SQL, so the request can be refused
 	// before it touches a server.
-	var needs []slots.Key
+	var held reservation
 
 	// Always, whatever was selected. A refused request serves no metrics of
 	// its own, so the count has to reach a scraper through the requests that
@@ -520,17 +567,21 @@ func makeRegistry(ctx context.Context, dsns []string, connSema *semaphore.Weight
 		if err != nil {
 			level.Error(logger).Log("msg", "Failed to create PostgresCollector", "err", err.Error())
 			if len(filters.postgresCollectors()) > 0 {
-				return nil, nil, err
+				return nil, reservation{}, err
 			}
 		} else {
 			registry.MustRegister(pe)
 			if profile := pe.Profile(); profile != "" {
-				needs = append(needs, profileKey(slots.EngineCollector, profile))
+				held.needs = append(held.needs, profileKey(slots.EngineCollector, profile))
+				// The collector engine is the only engine here that reserves
+				// a profile slot, so it is the one that says whether the
+				// reservation was about a server anybody reached.
+				held.reached = pe.ReachedServer
 			}
 		}
 	}
 
-	return registry, needs, nil
+	return registry, held, nil
 }
 
 func (e *Exporter) loadCustomQueries(ctx context.Context, res MetricResolution, version semver.Version, server *Server) {

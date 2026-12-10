@@ -1,0 +1,186 @@
+// SPDX-License-Identifier: Apache-2.0
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+// http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+//
+// New in postgres_exporter_ng, 2026. No copyright line: this is newly written
+// code and its holder is not settled, so none is asserted.
+
+package main
+
+import (
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"testing"
+	"time"
+
+	"github.com/go-kit/log"
+	"github.com/percona/postgres_exporter/config"
+	"github.com/percona/postgres_exporter/internal/budget"
+	"github.com/percona/postgres_exporter/internal/slots"
+	"github.com/percona/postgres_exporter/internal/targetid"
+	"golang.org/x/sync/semaphore"
+)
+
+// probeHandler builds the real probe endpoint over a store with the given
+// limits.
+func probeHandler(t *testing.T, l slots.Limits) (http.HandlerFunc, Stores) {
+	t.Helper()
+	enableDefaultCollectors(t)
+	limits := budget.Defaults()
+	stores := NewStoresWithLimits(l, nil)
+	h := handleProbe(log.NewNopLogger(), nil,
+		semaphore.NewWeighted(limits.Connections), limits,
+		semaphore.NewWeighted(limits.ConcurrentRequests), stores)
+	return h, stores
+}
+
+// probe sends one probe request and returns its status.
+//
+// The addresses are on the loopback interface at a port nothing listens on,
+// so the connection is refused at once rather than waiting out a timeout.
+// Refused and unroutable are the same thing here: no server was reached.
+func probe(t *testing.T, h http.HandlerFunc, target string) int {
+	t.Helper()
+	rec := httptest.NewRecorder()
+	h(rec, httptest.NewRequest(http.MethodGet, "/probe?target="+target, nil))
+	return rec.Code
+}
+
+// unreachableTarget names an address nothing answers on.
+func unreachableTarget(n int) string {
+	return fmt.Sprintf("postgresql://u:p@127.0.0.1:%d/app?sslmode=disable", n)
+}
+
+// contextKeyOf names the slot the endpoint will take for a target.
+//
+// Built the way the handler builds it, from the configured connection string
+// rather than from the target as written, because two spellings of one
+// connection are one slot.
+func contextKeyOf(t *testing.T, target string) slots.Key {
+	t.Helper()
+	var authModule config.AuthModule
+	dsn, err := authModule.ConfigureTarget(target)
+	if err != nil {
+		t.Fatalf("configuring %q: %s", target, err)
+	}
+	id, _ := targetid.ID(dsn.GetConnectionString())
+	return slots.Key{Kind: slots.Context, Name: id}
+}
+
+// TestProbesThatReachedNoServerKeepNothing is the defect this change fixes.
+//
+// The probe's target comes from the request, so anyone who can reach the
+// endpoint decides how many distinct targets the process is asked about. Each
+// one used to take a connection slot and mint a schedule before any SQL ran,
+// and neither was given back when the connection failed. On a build with no
+// limits configured, which is how this ships, nothing is ever swept either,
+// so what twenty probes at addresses with no server on them left behind
+// stayed for the life of the process.
+//
+// The response is still 200. A probe that ran and found the target down is a
+// probe that worked, and that is what a probe endpoint reports. What changes
+// is that nothing is remembered about a server nobody reached.
+func TestProbesThatReachedNoServerKeepNothing(t *testing.T) {
+	// No limits, which is the shipped default and the case where nothing
+	// would ever have swept these.
+	h, stores := probeHandler(t, slots.Limits{})
+
+	const targets = 5
+	for i := 1; i <= targets; i++ {
+		if code := probe(t, h, unreachableTarget(i)); code != http.StatusOK {
+			t.Fatalf("the probe of target %d was answered %d, want 200", i, code)
+		}
+	}
+
+	if held := stores.Slots.Held(slots.Context); held != 0 {
+		t.Errorf("%d connection slots held after %d probes that reached no server", held, targets)
+	}
+	if kept := stores.Rotation.Len(); kept != 0 {
+		t.Errorf("%d schedules kept after %d probes that reached no server: %v",
+			kept, targets, stores.Rotation.Keys())
+	}
+}
+
+// TestAProbeThatReachedNoServerStillAnswers keeps the fix out of the response.
+//
+// Taking back what a request reserved happens on the way out and must not
+// change what the request said. A probe of a server that is down reports the
+// target down, which is the answer a scraper needs.
+func TestAProbeThatReachedNoServerStillAnswers(t *testing.T) {
+	h, _ := probeHandler(t, slots.Limits{Contexts: 1, Idle: time.Hour})
+
+	for i := 1; i <= 3; i++ {
+		if code := probe(t, h, unreachableTarget(i)); code != http.StatusOK {
+			t.Errorf("the probe of target %d was answered %d, want 200", i, code)
+		}
+	}
+}
+
+// TestATargetThatAnsweredBeforeKeepsItsPlace is the limit of this change.
+//
+// A slot an earlier request established belongs to that request. A server
+// that answered an hour ago and cannot be reached now keeps its place in the
+// rotation, and what releases it is the idle window, not a single request
+// that could not get through.
+func TestATargetThatAnsweredBeforeKeepsItsPlace(t *testing.T) {
+	h, stores := probeHandler(t, slots.Limits{Contexts: 2, Idle: time.Hour})
+
+	target := unreachableTarget(1)
+	key := contextKeyOf(t, target)
+
+	// An earlier request that reached this target, which is the admission it
+	// would have left behind.
+	established, _, ok := stores.Slots.Admit(key)
+	if !ok {
+		t.Fatal("the earlier request's admission was refused")
+	}
+	established()
+
+	if code := probe(t, h, target); code != http.StatusOK {
+		t.Fatalf("the probe was answered %d, want 200", code)
+	}
+
+	if !stores.Slots.Holds(key) {
+		t.Error("a slot established before this request was taken back by it")
+	}
+}
+
+// TestAMetricsRequestThatReachedNoServerKeepsNoProfile is the same rule on
+// the collection endpoint.
+//
+// A collection profile is whatever set of collectors a request asks for, so
+// it is the other thing nothing but a limit bounds. A request that named a
+// profile and reached no server leaves none of it behind.
+//
+// The configured connection's own schedule is a different matter and is left
+// alone. There are as many of those as the operator configured seeds, so they
+// are bounded by the configuration rather than by what a request can mint,
+// and a server that flaps should not lose its place in the rotation.
+func TestAMetricsRequestThatReachedNoServerKeepsNoProfile(t *testing.T) {
+	h, stores := handlerWithSlots(t, slots.Limits{})
+
+	for _, collectors := range [][]string{
+		{"stat_user_tables"},
+		{"stat_user_indexes"},
+		{"stat_user_tables", "stat_user_indexes"},
+	} {
+		if code, body := get(t, h, profileQuery(collectors...)); code != http.StatusOK {
+			t.Fatalf("%v was answered %d: %s", collectors, code, body)
+		}
+	}
+
+	if held := stores.Slots.Held(slots.Profile); held != 0 {
+		t.Errorf("%d profile slots held after three requests that reached no server", held)
+	}
+}

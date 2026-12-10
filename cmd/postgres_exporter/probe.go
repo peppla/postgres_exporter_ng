@@ -103,7 +103,8 @@ func handleProbe(logger log.Logger, excludeDatabases []string, connSema *semapho
 		// string, so two spellings of one connection are one slot and a
 		// connection string does not end up in a map key.
 		id, _ := targetid.ID(dsn.GetConnectionString())
-		held, refused, admitted := stores.Slots.Admit(slots.Key{Kind: slots.Context, Name: id})
+		key := slots.Key{Kind: slots.Context, Name: id}
+		held, refused, admitted := stores.Slots.Admit(key)
 		if !admitted {
 			contextsRejected.Inc()
 			level.Warn(logger).Log("msg", "Refused a probe connection", "target", loggableTarget(target))
@@ -111,7 +112,26 @@ func handleProbe(logger log.Logger, excludeDatabases []string, connSema *semapho
 				http.StatusServiceUnavailable)
 			return
 		}
+
+		// What this request reserved, and how to ask afterwards whether it was
+		// about a server anybody reached. The collectors below fill in the
+		// answer. Until they do it is no, which is the way round that leaves
+		// nothing behind when the request stops early.
+		//
+		// The target of a probe comes from the request, so an address nobody
+		// is running a server on is a target this endpoint will mint a slot
+		// and a schedule for. The probe still answers 200 with the target
+		// down, which is right, but there is nothing to remember about a
+		// server nobody connected to.
+		probe := reservation{needs: []slots.Key{key}}
+		// Registered before the hold is, so it runs after the hold is given
+		// back. A slot cannot be judged unused by the request still holding
+		// it. Wrapped in a closure so the answer is read when it runs rather
+		// than captured empty here.
+		defer func() { withdrawUnreached(stores, probe) }()
 		defer held()
+		// Before the holds are given back rather than after, so a connection
+		// this request is still using is not released while it is using it.
 		defer stores.Slots.Sweep()
 
 		// Redacted, because this label is attached to every line this request
@@ -159,6 +179,12 @@ func handleProbe(logger log.Logger, excludeDatabases []string, connSema *semapho
 
 		// Cleanup underlying connections to prevent connection leaks
 		defer pc.Close()
+
+		// Either engine reaching the server is the server being reached. They
+		// probe the same connection, so in practice they agree, and asking
+		// both means a flap that one of them got through still counts as
+		// having learned where this target's rotation stands.
+		probe.reached = func() bool { return pc.ReachedServer() || exporter.ReachedServer() }
 
 		// TODO(@sysadmind): Remove the registry.MustRegister() call below and instead handle the collection here. That will allow
 		// for the passing of context, handling of timeouts, and more control over the collection.

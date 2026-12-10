@@ -225,6 +225,8 @@ func (e *Exporter) discoverSeed(dsn string, d *discovery) []scrapeTarget {
 	catalog, connected, err := e.getDatabaseNames(dsn)
 	if connected {
 		d.connectSuccesses++
+		// The server answered, whatever the catalogue query then did.
+		e.reached.Store(true)
 	}
 	if err != nil {
 		var connectErr *ErrorConnectToServer
