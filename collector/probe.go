@@ -34,6 +34,10 @@ type ProbeCollector struct {
 
 	// reached records that a connection to the probed server was opened. One
 	// of these is built per request, so it answers for the request.
+	//
+	// Not a pointer, unlike the collector engine's. This struct is only ever
+	// used through the pointer its constructor returns, so there is no copy
+	// of it for an atomic to be unsafe in.
 	reached atomic.Bool
 }
 

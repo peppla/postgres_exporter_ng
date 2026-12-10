@@ -183,4 +183,32 @@ func TestAMetricsRequestThatReachedNoServerKeepsNoProfile(t *testing.T) {
 	if held := stores.Slots.Held(slots.Profile); held != 0 {
 		t.Errorf("%d profile slots held after three requests that reached no server", held)
 	}
+
+}
+
+// TestTheConfiguredConnectionKeepsItsOwnSchedule is where this change stops.
+//
+// The query engine keeps a schedule per configured seed, and that one stays
+// whether or not the seed answered. A request cannot mint more of these than
+// the operator configured seeds, so they are not the thing nothing bounds,
+// and a server that flaps should not lose its place in its own database list
+// every time a scrape misses it.
+//
+// Said out loud here because the profile slot beside it does go, and a reader
+// of the case above would otherwise have to guess whether that was meant.
+func TestTheConfiguredConnectionKeepsItsOwnSchedule(t *testing.T) {
+	h, stores := handlerWithSlots(t, slots.Limits{})
+
+	// Both engines, so the query engine is built and keeps its seed schedule.
+	// The profile slot is the collector engine's and is taken as well.
+	if code, body := get(t, h, "collect[]=exporter&"+profileQuery("stat_user_tables")); code != http.StatusOK {
+		t.Fatalf("the request was answered %d: %s", code, body)
+	}
+
+	if held := stores.Slots.Held(slots.Profile); held != 0 {
+		t.Errorf("%d profile slots held after a request that reached no server", held)
+	}
+	if kept := stores.Rotation.Len(); kept != 1 {
+		t.Errorf("%d schedules kept, want the one the configured seed has: %v", kept, stores.Rotation.Keys())
+	}
 }

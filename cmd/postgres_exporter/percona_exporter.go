@@ -402,13 +402,6 @@ func (f Filters) postgresCollectors() []string {
 	return f.PostgresCollectors
 }
 
-// makeRegistry creates a new prometheus registry with default and percona exporters.
-//
-// It returns an error only when the namespaced collectors could not be built
-// for a request that named them. The caller turns that into a 400, because the
-// names came from the request. Everything else is logged and the registry is
-// returned with whatever could be built, which is the behaviour a scrape has
-// always had.
 // reservation is what a request has to hold while it runs, and how to ask
 // afterwards whether holding it turned out to be about anything.
 //
@@ -424,6 +417,13 @@ type reservation struct {
 	reached func() bool
 }
 
+// makeRegistry creates a new prometheus registry with default and percona exporters.
+//
+// It returns an error only when the namespaced collectors could not be built
+// for a request that named them. The caller turns that into a 400, because the
+// names came from the request. Everything else is logged and the registry is
+// returned with whatever could be built, which is the behaviour a scrape has
+// always had.
 func makeRegistry(ctx context.Context, dsns []string, connSema *semaphore.Weighted, globalCollectors map[string]prometheus.Collector, filters Filters, limits budget.Limits, queryCache *querycache.Cache, stores Stores, excludeSelection, includeSelection dbselect.List) (*prometheus.Registry, reservation, error) {
 	registry := prometheus.NewRegistry()
 	// The profiles this request will keep state under. Collected while the
