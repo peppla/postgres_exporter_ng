@@ -1131,7 +1131,14 @@ func execute(ctx context.Context, name string, c Collector, instance *instance, 
 		level.Debug(logger).Log("msg", "collector not supported on this server", "name", name, "datname", datname, "reason", reason)
 		ch <- prometheus.MustNewConstMetric(scrapeDurationDesc, prometheus.GaugeValue, duration.Seconds(), name, datname)
 		ch <- prometheus.MustNewConstMetric(scrapeUnsupportedDesc, prometheus.GaugeValue, 1, name, datname, reason)
-		return unitUnsupported, reason
+		// The returned string is the deferral reason, and this is not a
+		// deferral, so it is empty here as it is on the ran and failed paths.
+		// The reason is already published on its own series with its own
+		// label. Returning it here instead would mean that a caller which
+		// stopped recognising unitUnsupported would put "version" into a
+		// deferral reason label, where it is not one of the three allowed
+		// values, and the closed set would open without anything saying so.
+		return unitUnsupported, ""
 	}
 
 	var success float64
