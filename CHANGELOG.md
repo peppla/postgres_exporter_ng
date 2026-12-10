@@ -1,5 +1,19 @@
 ## [Unreleased]
 
+* [BUGFIX] A request that reaches no server no longer leaves a profile slot or
+  a probe connection slot behind, and the schedules behind that slot go with
+  it. The `/probe` endpoint takes its slot from whatever target the request
+  names, before any SQL runs, and minted a schedule before anything connected,
+  and neither was given back when the connection failed. Twenty probes at
+  addresses with no server on them left twenty slots and twenty schedules. With
+  no `state` section configured, which is the default, nothing is ever released
+  either, so what those requests reserved stayed for the life of the process.
+  The line is the connection rather than the collection: a collector that fails
+  on a server the exporter reached is an ordinary failure, and that scrape keeps
+  its place in the rotation. Only a slot the request itself minted, and that no
+  other request is holding, goes back, so a server that answered earlier and is
+  unreachable now keeps its place and is released by `idle` as before. The probe
+  still answers 200 with the target down, which is unchanged.
 * [CHANGE] A collector the scrape never started on a database it did reach is
   reported as a deferral rather than as a collector that failed. It publishes
   `pg_scrape_collector_deferred` with `reason="scrape_deadline"` or

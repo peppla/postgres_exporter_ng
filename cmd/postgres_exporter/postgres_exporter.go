@@ -501,22 +501,6 @@ type Exporter struct {
 	dbWorkers int
 	ctx       context.Context
 	masterDSN string
-
-	// reached records that a connection to one of this exporter's servers was
-	// opened. One exporter is built per request, so it answers for the
-	// request.
-	reached atomic.Bool
-}
-
-// ReachedServer says whether this exporter opened a connection to any of the
-// servers it was built for.
-//
-// It is set by a catalogue read that connected, and by a database scrape that
-// got as far as running a query, whether or not the query worked. A query
-// that fails on a server we reached is an ordinary failure, and the request
-// still learned where that server's rotation had got to.
-func (e *Exporter) ReachedServer() bool {
-	return e.reached.Load()
 }
 
 // ExporterOpt configures Exporter.
@@ -1194,15 +1178,10 @@ func (e *Exporter) scrapeTargets(ch chan<- prometheus.Metric, targets []scrapeTa
 				if _, ok := err.(*ErrorConnectToServer); ok {
 					connectionErrorsCount.Add(1)
 					reason = reasonConnect
-				} else {
-					// The connection worked and the work on it did not, which
-					// is a failure on a server this request reached.
-					e.reached.Store(true)
 				}
 				e.coverage.setDatabaseOutcome(target.databaseRef, reason)
 				return
 			}
-			e.reached.Store(true)
 			e.coverage.setDatabaseOutcome(target.databaseRef, "")
 		}
 	})

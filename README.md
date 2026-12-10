@@ -206,6 +206,19 @@ served, because a profile with no place has no schedule either, and a selection
 that does not fit the scrape budget would then be offered the same first
 database on every request.
 
+A request that reaches no server takes its place back on the way out, so these
+numbers bound targets something has actually connected to. A probe of an
+address with no server on it still answers 200 and still reports the target
+down, which is what a probe endpoint is for, but nothing is kept about it. The
+line is the connection and not the collection: a collector that fails on a
+server the exporter reached is an ordinary failure, and that scrape keeps its
+place so the next one carries on round the database list rather than starting
+it again.
+
+Only a place the request itself minted goes back. A server that answered an
+hour ago and cannot be reached now keeps its place, and what releases that is
+`idle`.
+
 What this guarantees is that a profile already being scraped cannot lose its
 history to any volume of new ones. Nothing another requester does takes a place
 away. The only thing that frees one is its own holder going quiet.

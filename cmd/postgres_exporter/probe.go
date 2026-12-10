@@ -180,11 +180,17 @@ func handleProbe(logger log.Logger, excludeDatabases []string, connSema *semapho
 		// Cleanup underlying connections to prevent connection leaks
 		defer pc.Close()
 
-		// Either engine reaching the server is the server being reached. They
-		// probe the same connection, so in practice they agree, and asking
-		// both means a flap that one of them got through still counts as
-		// having learned where this target's rotation stands.
-		probe.reached = func() bool { return pc.ReachedServer() || exporter.ReachedServer() }
+		// The probe collector's connection is the answer, and the query
+		// engine running on the same registry is not asked.
+		//
+		// Nothing can make the two disagree except a flap between their two
+		// attempts, and in that case the withdrawal costs nothing anyway:
+		// what it can take back is only a slot this request itself minted,
+		// and a slot minted this request has a schedule minted this request
+		// behind it, with no position in it that any earlier scrape put
+		// there. A target established before this request is never
+		// withdrawn, whichever engine failed.
+		probe.reached = pc.ReachedServer
 
 		// TODO(@sysadmind): Remove the registry.MustRegister() call below and instead handle the collection here. That will allow
 		// for the passing of context, handling of timeouts, and more control over the collection.

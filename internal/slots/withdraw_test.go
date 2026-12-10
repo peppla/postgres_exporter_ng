@@ -44,13 +44,45 @@ func TestASlotOneRequestMintedAndNothingHoldsGoesBack(t *testing.T) {
 	}
 }
 
-// TestASlotStillHeldIsNotWithdrawn keeps one request from taking back what
-// another is using.
+// TestASlotStillHeldIsNotWithdrawn keeps a slot from going while a request is
+// working under it.
 //
-// Two requests on one name, one failing and one succeeding, is the whole
-// reason this condition is here. Without it the failing one takes the slot
-// the succeeding one is working under.
+// The name here has been admitted once and that one admission has not been
+// given back, which is the case the other condition cannot catch. A caller
+// that asks for the withdrawal before releasing its own hold is asking for a
+// slot it is still using to be taken away, and the answer is no.
+//
+// Both handlers register the withdrawal before the release, so it runs after
+// it. This is what happens if one stops doing that.
 func TestASlotStillHeldIsNotWithdrawn(t *testing.T) {
+	s := New(Limits{Profiles: 2, Idle: time.Hour}, nil)
+
+	release, _, ok := s.Admit(one)
+	if !ok {
+		t.Fatal("the admission was refused")
+	}
+
+	if s.Withdraw(one) {
+		t.Error("a slot its own request is still holding was withdrawn")
+	}
+	if !s.Holds(one) {
+		t.Error("the slot went while a request was still holding it")
+	}
+
+	// And once the hold is back, it goes.
+	release()
+	if !s.Withdraw(one) {
+		t.Error("the slot did not go once nothing was holding it")
+	}
+}
+
+// TestASlotAnotherRequestIsHoldingIsNotWithdrawn is the same guard with two
+// requests on one name.
+//
+// One failing and one succeeding on the same target is the whole reason this
+// is here. Without it the failing one takes the slot the succeeding one is
+// working under.
+func TestASlotAnotherRequestIsHoldingIsNotWithdrawn(t *testing.T) {
 	s := New(Limits{Profiles: 2, Idle: time.Hour}, nil)
 
 	first, _, ok := s.Admit(one)
