@@ -24,10 +24,15 @@
 // whose series went missing.
 //
 // Two equations make the counts usable: attempted plus deferred is selected,
-// and covered plus failed is attempted. Every case here checks both, because
-// an exporter that has lost track of its own work is the thing these series
-// exist to show, and a set of counts that can disagree with itself shows
-// nothing.
+// and covered plus failed plus unsupported is attempted. Every case here
+// checks both, because an exporter that has lost track of its own work is the
+// thing these series exist to show, and a set of counts that can disagree with
+// itself shows nothing.
+//
+// The unsupported term arrived on 2026-12-10, when a collector the server
+// cannot run stopped reporting success. It is zero in every case below, which
+// is the point of reading it here: a case that starts producing one without
+// meaning to fails the equation rather than quietly rebalancing it.
 
 package collector
 
@@ -141,13 +146,14 @@ func catalogueOf(current string, others ...string) func(int, sqlmock.Sqlmock) {
 	}
 }
 
-// outcome is the five counts one scrape reported.
+// outcome is the counts one scrape reported.
 type outcome struct {
-	selected  float64
-	attempted float64
-	scraped   float64
-	failed    float64
-	deferred  float64
+	selected    float64
+	attempted   float64
+	scraped     float64
+	failed      float64
+	deferred    float64
+	unsupported float64
 }
 
 // outcomeOf reads the counts and checks that they agree with each other.
@@ -166,24 +172,25 @@ func outcomeOf(t *testing.T, out map[string][]*dto.Metric) outcome {
 		return gaugeValue(t, metrics)
 	}
 	got := outcome{
-		selected:  read("databases_selected"),
-		attempted: read("databases_attempted"),
-		scraped:   read("databases_scraped"),
-		failed:    read("databases_failed"),
-		deferred:  read("databases_deferred"),
+		selected:    read("databases_selected"),
+		attempted:   read("databases_attempted"),
+		scraped:     read("databases_scraped"),
+		failed:      read("databases_failed"),
+		deferred:    read("databases_deferred"),
+		unsupported: read("databases_unsupported"),
 	}
 	if got.attempted+got.deferred != got.selected {
 		t.Errorf("attempted %v plus deferred %v is not selected %v: the exporter has lost track of a database",
 			got.attempted, got.deferred, got.selected)
 	}
-	if got.scraped+got.failed != got.attempted {
-		t.Errorf("covered %v plus failed %v is not attempted %v: the exporter has lost track of a database",
-			got.scraped, got.failed, got.attempted)
+	if got.scraped+got.failed+got.unsupported != got.attempted {
+		t.Errorf("covered %v plus failed %v plus unsupported %v is not attempted %v: the exporter has lost track of a database",
+			got.scraped, got.failed, got.unsupported, got.attempted)
 	}
 	return got
 }
 
-// String is what a failure message prints, because the five numbers are only
+// String is what a failure message prints, because the numbers are only
 // readable together.
 func (o outcome) String() string {
 	n := func(v float64) string { return strconv.FormatFloat(v, 'f', -1, 64) }
@@ -191,7 +198,8 @@ func (o outcome) String() string {
 		", attempted " + n(o.attempted) +
 		", covered " + n(o.scraped) +
 		", failed " + n(o.failed) +
-		", deferred " + n(o.deferred)
+		", deferred " + n(o.deferred) +
+		", unsupported " + n(o.unsupported)
 }
 
 // labelOf returns one label's value, or the empty string when the metric does

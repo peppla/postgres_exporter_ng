@@ -130,11 +130,15 @@ var (
 		nil,
 	)
 	// What the database-local work came to. attempted and scraped are derived
-	// from the other three rather than counted beside them, so the two
-	// invariants cannot drift: attempted plus deferred is selected, and
-	// scraped plus failed is attempted. An exporter that has lost track of its
-	// own work is what these series exist to show, so they must not be able to
-	// disagree with each other.
+	// from the ones counted beside them rather than counted themselves, so the
+	// two invariants cannot drift: attempted plus deferred is selected, and
+	// scraped plus failed plus unsupported is attempted. An exporter that has
+	// lost track of its own work is what these series exist to show, so they
+	// must not be able to disagree with each other.
+	//
+	// The query engine has the same two equations without the unsupported
+	// term, because its custom queries carry no version or distribution
+	// guards and so can never be unsupported. Its counts are its own.
 	collectorAttemptedDesc = prometheus.NewDesc(
 		prometheus.BuildFQName(namespace, "collector", "databases_attempted"),
 		"Selected databases this scrape started database-local work on. Selected minus deferred.",
@@ -143,7 +147,7 @@ var (
 	)
 	collectorScrapedDesc = prometheus.NewDesc(
 		prometheus.BuildFQName(namespace, "collector", "databases_scraped"),
-		"Databases where every selected database-local collector ran without error. All of them, not the ones a scheduling decision happened to start, so a database whose collection was partly left out is not counted here. Not a claim that each collector read everything there was to read.",
+		"Databases where every selected database-local collector ran without error. All of them, not the ones a scheduling decision happened to start, so a database whose collection was partly left out is not counted here. Not a claim that each collector read everything there was to read. A database where a selected collector cannot run on this server at all is in databases_unsupported instead, because nothing read it.",
 		[]string{"server"},
 		nil,
 	)
