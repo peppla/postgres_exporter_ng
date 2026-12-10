@@ -82,8 +82,8 @@ type Key struct {
 // One entry per schedule, holding at most as many names as the profile selects,
 // so it grows with the distinct collect[] profiles scraped against a target
 // times the databases each selects. Nothing removes an entry while the process
-// runs, which it shares with the last-success store, and bounded cleanup covers
-// both.
+// runs except the admission, which drops a profile's or a connection's
+// schedules when its slot is released.
 type Store struct {
 	mu sync.Mutex
 	// waiting is the databases yet to have their turn this cycle, in order.

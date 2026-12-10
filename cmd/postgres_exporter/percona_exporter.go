@@ -20,11 +20,9 @@ import (
 	"github.com/percona/postgres_exporter/collector"
 	"github.com/percona/postgres_exporter/internal/budget"
 	"github.com/percona/postgres_exporter/internal/dbselect"
-	"github.com/percona/postgres_exporter/internal/lastsuccess"
 	"github.com/percona/postgres_exporter/internal/querycache"
 	"github.com/percona/postgres_exporter/internal/rotation"
 	"github.com/percona/postgres_exporter/internal/slots"
-	"github.com/percona/postgres_exporter/internal/targetid"
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/prometheus/client_golang/prometheus/promhttp"
 	"golang.org/x/sync/semaphore"
@@ -71,18 +69,12 @@ var (
 // where the last scrape of this profile got to. The next one costs no further
 // parameter here.
 type Stores struct {
-	// LastSuccess is when each database and collector last worked.
-	LastSuccess *lastsuccess.Store
 	// Rotation is which selected database is offered the first attempt.
 	Rotation *rotation.Store
 	// Slots admits the collection profiles and probe connections, which are
 	// the two things no catalogue read can bound because a request mints
 	// them.
 	Slots *slots.Store
-	// live is the check installed on LastSuccess, kept so that a test can
-	// wrap the real one rather than build a copy of it and then prove
-	// something about the copy.
-	live func(target string, act func(reachable bool))
 }
 
 // NewStores builds the state that outlives a request, with no admission limit
@@ -93,82 +85,28 @@ func NewStores() Stores {
 
 // NewStoresWithLimits builds it with the admission limits set.
 //
-// Releasing a profile's slot drops what that profile alone was keeping, which
-// is its whole-selection records and its schedules. Not the per-collector
-// records: those are about one collector on one database and are read by every
-// profile that includes that collector, so they belong to none of them and are
-// bounded by the collectors and the connections instead. Not the ownership
-// relations either, because another profile may still be collecting that
-// connection.
-// configured is the connections this process is configured with. Their state
-// belongs to the configuration, which does not expire, so a probe of one of
-// them losing its slot must not take it away.
-func NewStoresWithLimits(l slots.Limits, configured []string) Stores {
-	s := Stores{LastSuccess: lastsuccess.New(), Rotation: rotation.New()}
+// Releasing a slot drops the schedules that name alone was keeping. A profile
+// is an engine and a selection, and a connection context is one connection, so
+// what goes is the waiting lists keyed by it. Nothing else is held per profile
+// or per probe connection.
+func NewStoresWithLimits(l slots.Limits, _ []string) Stores {
+	s := Stores{Rotation: rotation.New()}
 
-	permanent := make(map[string]struct{}, len(configured))
-	for _, dsn := range configured {
-		id, _ := targetid.ID(dsn)
-		permanent[id] = struct{}{}
-	}
-
-	// Whether a connection is still reachable by something that is not a
-	// relation. A configured connection always is, and a probe connection is
-	// while it holds a slot, which it does for as long as it is being probed.
-	// Neither of those is a relation, so without this a context retiring takes
-	// the history of a connection it merely discovered.
-	//
-	// This one is for the retirement a hold deferred. It runs with no store
-	// lock held, so it may reach the admission, and it does what it decides
-	// while the admission is held still, because a connection admitted
-	// between the answer and the act is one whose fresh state would then be
-	// deleted on the strength of an answer taken before it arrived.
-	s.live = func(id string, act func(bool)) {
-		s.Slots.While(func(holds func(slots.Key) bool) {
-			if _, forever := permanent[id]; forever {
-				act(true)
-				return
-			}
-			act(holds(slots.Key{Kind: slots.Context, Name: id}))
-		})
-	}
-	s.LastSuccess.WatchLive(func(id string, act func(bool)) { s.live(id, act) })
-
-	s.Slots = slots.New(l, func(k slots.Key, stillHeld map[slots.Key]struct{}) {
+	s.Slots = slots.New(l, func(k slots.Key, _ map[slots.Key]struct{}) {
 		switch k.Kind {
 		case slots.Profile:
 			engine, selection, ok := strings.Cut(k.Name, ":")
 			if !ok || selection == "" {
 				return
 			}
-			records := s.LastSuccess.ForgetProfile(engine, selection)
-			schedules := s.Rotation.ForgetProfile(engine, selection)
-			if records > 0 || schedules > 0 {
+			if schedules := s.Rotation.ForgetProfile(engine, selection); schedules > 0 {
 				level.Info(logger).Log("msg", "Released a collection profile that stopped being scraped",
-					"engine", engine, "records", records, "schedules", schedules)
+					"engine", engine, "schedules", schedules)
 			}
 		case slots.Context:
-			if _, forever := permanent[k.Name]; forever {
-				// A probe of a connection this process is configured with.
-				// The slot goes and the state stays, because the
-				// configuration is what keeps it and that did not expire.
-				return
-			}
-			// The same question, answered from what the admission handed
-			// over rather than by asking it, because this runs under its
-			// lock.
-			live := func(id string) bool {
-				if _, forever := permanent[id]; forever {
-					return true
-				}
-				_, held := stillHeld[slots.Key{Kind: slots.Context, Name: id}]
-				return held
-			}
-			records := s.LastSuccess.ForgetContext(k.Name, live)
-			schedules := s.Rotation.ForgetContext(k.Name)
-			if records > 0 || schedules > 0 {
+			if schedules := s.Rotation.ForgetContext(k.Name); schedules > 0 {
 				level.Info(logger).Log("msg", "Released a probe connection that stopped being probed",
-					"target", k.Name, "records", records, "schedules", schedules)
+					"target", k.Name, "schedules", schedules)
 			}
 		}
 	})
@@ -474,7 +412,6 @@ func makeRegistry(ctx context.Context, dsns []string, connSema *semaphore.Weight
 		// so one it owned would be empty on arrival and discarded on the way
 		// out, which is what cache_seconds was doing.
 		WithQueryCache(queryCache),
-		WithLastSuccess(stores.LastSuccess),
 		WithRotation(stores.Rotation),
 	}
 
@@ -574,7 +511,6 @@ func makeRegistry(ctx context.Context, dsns []string, connSema *semaphore.Weight
 			filters.postgresCollectors(),
 			collector.WithContext(ctx),
 			collector.WithConnectionsSemaphore(connSema, limits.Connections),
-			collector.WithLastSuccess(stores.LastSuccess),
 			collector.WithRotation(stores.Rotation),
 			// Built-in monitoring's own set, resolved at startup. Never
 			// intersected with the legacy engine's, which builds its own from
@@ -589,7 +525,7 @@ func makeRegistry(ctx context.Context, dsns []string, connSema *semaphore.Weight
 		} else {
 			registry.MustRegister(pe)
 			if profile := pe.Profile(); profile != "" {
-				needs = append(needs, profileKey(lastsuccess.EngineCollector, profile))
+				needs = append(needs, profileKey(slots.EngineCollector, profile))
 			}
 		}
 	}
