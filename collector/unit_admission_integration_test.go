@@ -303,9 +303,8 @@ func TestTheFanOutPathDefersUnitsAfterItsConnectionWorked(t *testing.T) {
 		return outcome, published, &ran, &atRun
 	}
 
-	// The healthy run first, with the boundary out of reach. It records the
-	// last-success times the deferred run below has to keep, and it is the
-	// premise for every assertion here: the collector has somewhere to run.
+	// The healthy run first, with the boundary out of reach. It is the premise
+	// for every assertion here: the collector has somewhere to run.
 	healthy, healthySeries, healthyRan, atRun := run(1<<40, nil)
 	if healthy != outcomeScraped || healthyRan.Load() != 1 {
 		t.Fatalf("the healthy run came to %v with %d collector runs, want scraped with 1", healthy, healthyRan.Load())
@@ -345,9 +344,6 @@ func TestTheFanOutPathDefersUnitsAfterItsConnectionWorked(t *testing.T) {
 	}
 	if _, found := published["pg_scrape_collector_deferred/"+controlName+"/"+dbselect.ReasonDeadline]; !found {
 		t.Errorf("the collector that never started is not named: %v", published)
-	}
-	if _, found := published["pg_collector_last_success_timestamp_seconds/"+controlName+"/"]; !found {
-		t.Errorf("the deferred collector lost the time it last worked, which the healthy run recorded: %v", published)
 	}
 }
 

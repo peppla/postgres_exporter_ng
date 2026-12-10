@@ -288,6 +288,11 @@ func (e *Exporter) discoverSeed(dsn string, d *discovery) []scrapeTarget {
 	return targetsOf(seed, dsns)
 }
 
+// sortTargets puts targets in a fixed order.
+func sortTargets(targets []scrapeTarget) {
+	sort.Slice(targets, func(i, j int) bool { return targets[i].dsn < targets[j].dsn })
+}
+
 // targetsOf turns the seed's map into targets in a fixed order. Map iteration
 // order is random, and a random order makes a failure report read differently
 // every scrape for no reason.
@@ -298,20 +303,6 @@ func targetsOf(seed string, dsns map[string]databaseRef) []scrapeTarget {
 	}
 	sortTargets(targets)
 	return targets
-}
-
-// sortTargets puts targets in a fixed order.
-func sortTargets(targets []scrapeTarget) {
-	sort.Slice(targets, func(i, j int) bool { return targets[i].dsn < targets[j].dsn })
-}
-
-// nameSet turns a list of database names into a set.
-func nameSet(names []string) map[string]struct{} {
-	out := make(map[string]struct{}, len(names))
-	for _, name := range names {
-		out[name] = struct{}{}
-	}
-	return out
 }
 
 // identityOf returns this process's identity for a connection string, logging
