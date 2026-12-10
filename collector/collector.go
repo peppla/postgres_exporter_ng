@@ -506,10 +506,9 @@ func (p PostgresCollector) Collect(ch chan<- prometheus.Metric) {
 	}
 	wg.Wait()
 
-	// The selection this request made, which is the context its database-level
-	// freshness belongs to. A narrow request records and reads its own, so it
-	// neither claims a wider selection's coverage nor goes without a time of
-	// its own.
+	// The selection this request made, which names the profile its schedule
+	// belongs to. A narrow request walks its own set, so it neither claims a
+	// wider selection's coverage nor shares its order.
 	selection := selectionOf(local)
 	control := sel.controlTarget()
 
@@ -553,9 +552,8 @@ func (p PostgresCollector) Collect(ch chan<- prometheus.Metric) {
 
 	// Every selected database the fan-out opens a connection for, the
 	// configured connection database among them. It is an ordinary member here
-	// so that there is one path for what a database-local attempt comes to and
-	// one accounting of its freshness, rather than a second copy of both for
-	// one database.
+	// so that there is one path for what a database-local attempt comes to,
+	// rather than a second copy of it for one database.
 	//
 	// It costs one connection and one session setup for that database on every
 	// scrape that selects it for database-local work, including a server with
@@ -850,10 +848,10 @@ func (p PostgresCollector) Profile() string {
 }
 
 // selectionOf is the canonical form of the database-local collectors a request
-// selected, which is the context its database-level freshness belongs to.
+// selected, which is the name its profile holds a slot and a schedule under.
 //
-// Empty when nothing database-local was selected, which is the one case with no
-// context to record against: such a request asked about no database.
+// Empty when nothing database-local was selected: such a request asked about
+// no database and needs no schedule.
 func selectionOf(local map[string]Collector) string {
 	if len(local) == 0 {
 		return ""

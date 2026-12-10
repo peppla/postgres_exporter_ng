@@ -85,16 +85,10 @@ func NewStores() Stores {
 
 // NewStoresWithLimits builds it with the admission limits set.
 //
-// Releasing a profile's slot drops what that profile alone was keeping, which
-// is its whole-selection records and its schedules. Not the per-collector
-// records: those are about one collector on one database and are read by every
-// profile that includes that collector, so they belong to none of them and are
-// bounded by the collectors and the connections instead. Not the ownership
-// relations either, because another profile may still be collecting that
-// connection.
-// configured is the connections this process is configured with. Their state
-// belongs to the configuration, which does not expire, so a probe of one of
-// them losing its slot must not take it away.
+// Releasing a slot drops the schedules that name alone was keeping. A profile
+// is an engine and a selection, and a connection context is one connection, so
+// what goes is the waiting lists keyed by it. Nothing else is held per profile
+// or per probe connection.
 func NewStoresWithLimits(l slots.Limits, _ []string) Stores {
 	s := Stores{Rotation: rotation.New()}
 

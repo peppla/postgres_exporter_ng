@@ -95,9 +95,9 @@ func handleProbe(logger log.Logger, excludeDatabases []string, connSema *semapho
 		//
 		// This endpoint's target comes from the request, so nothing
 		// configures how many distinct connections it will be asked about. It
-		// keeps a schedule and a last-success history per connection, which is
-		// what makes it a Prometheus target rather than a one-off check, and
-		// which is also what grows without a limit here.
+		// keeps a schedule per connection, which is what makes it a Prometheus
+		// target rather than a one-off check, and which is also what grows
+		// without a limit here.
 		//
 		// Named by the connection's identity rather than by the target
 		// string, so two spellings of one connection are one slot and a

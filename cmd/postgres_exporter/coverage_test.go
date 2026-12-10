@@ -138,8 +138,6 @@ func TestCoverageMetricNames(t *testing.T) {
 		"pg_exporter_database_excluded{datname=skipped,reason=exclude_list,server=h:5432}",
 		"pg_exporter_databases_attempted",
 		"pg_exporter_databases_deferred",
-		// The database that succeeded keeps a last-success time; the one that
-		// failed has none to keep, because this process has never collected it.
 	}
 	got := series(t, c)
 	if len(got) != len(want) {
