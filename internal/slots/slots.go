@@ -47,9 +47,34 @@ package slots
 import (
 	"fmt"
 	"sort"
+	"strings"
 	"sync"
 	"time"
 )
+
+// The engines, which choose their collectors independently. A selection in one
+// is not a selection in the other, so the engine is part of a profile's name.
+const (
+	// EngineQuery is the custom-query engine, whose jobs are the built-in
+	// exporter and each resolution.
+	EngineQuery = "query"
+	// EngineCollector is the namespaced collectors, whose jobs are the
+	// collectors themselves.
+	EngineCollector = "collector"
+)
+
+// Selection is the canonical form of a set of collector names, which is what
+// a profile is called.
+//
+// Sorted, so the same collectors in another order are the same profile and
+// hold the same slot. Built from the names rather than from a count, so a set
+// that gains or loses a collector is a different profile.
+func Selection(names []string) string {
+	sorted := make([]string, len(names))
+	copy(sorted, names)
+	sort.Strings(sorted)
+	return strings.Join(sorted, ",")
+}
 
 // Kind separates the two things being admitted, so a profile and a connection
 // context of the same name are not the same slot and do not share a limit.

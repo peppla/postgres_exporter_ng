@@ -33,8 +33,8 @@ import (
 	"github.com/percona/postgres_exporter/config"
 	"github.com/percona/postgres_exporter/internal/budget"
 	"github.com/percona/postgres_exporter/internal/dbselect"
-	"github.com/percona/postgres_exporter/internal/lastsuccess"
 	"github.com/percona/postgres_exporter/internal/querycache"
+	"github.com/percona/postgres_exporter/internal/rotation"
 	"github.com/percona/postgres_exporter/internal/slots"
 	"github.com/prometheus/client_golang/prometheus"
 	"golang.org/x/sync/semaphore"
@@ -235,174 +235,6 @@ func TestAProbeTargetIsNotLoggedWithItsPassword(t *testing.T) {
 	}
 }
 
-// TestRetiringAProbeConnectionLeavesTheConfiguredOnesAlone is why the store is
-// told which connections are configured.
-//
-// A probe can name a connection this process is configured with. Its state
-// belongs to the configuration, which does not expire, so the probe's slot
-// going must not take it away.
-func TestRetiringAProbeConnectionLeavesTheConfiguredOnesAlone(t *testing.T) {
-	const configured = "postgresql://u:p@127.0.0.1:1/app?sslmode=disable"
-	const probed = "postgresql://u:p@127.0.0.1:2/app?sslmode=disable"
-	stores := NewStoresWithLimits(slots.Limits{Contexts: 1, Idle: time.Nanosecond}, []string{configured})
-
-	configuredID := identityOf(configured)
-	probedID := identityOf(probed)
-	now := time.Now()
-	configuredKey := lastsuccess.Key{Engine: lastsuccess.EngineQuery, Target: configuredID, Database: "app"}
-	probedKey := lastsuccess.Key{Engine: lastsuccess.EngineQuery, Target: probedID, Database: "app"}
-	stores.LastSuccess.Record(configuredKey, now)
-	stores.LastSuccess.Record(probedKey, now)
-
-	// Both held a slot and both have gone quiet.
-	for _, id := range []string{configuredID, probedID} {
-		release, _, ok := stores.Slots.Admit(slots.Key{Kind: slots.Context, Name: id})
-		if !ok {
-			t.Fatalf("%s was refused", id)
-		}
-		release()
-	}
-	if released := stores.Slots.Sweep(); released == 0 {
-		t.Fatal("nothing was released, so this says nothing about what a release takes")
-	}
-
-	if _, ok := stores.LastSuccess.At(configuredKey); !ok {
-		t.Error("a probe of a configured connection expiring took the configuration's own state with it")
-	}
-	if _, ok := stores.LastSuccess.At(probedKey); ok {
-		t.Error("a probe connection that expired kept its state, so the slot count is bounded and the state is not")
-	}
-}
-
-// TestADeferredCleanupCannotEraseAReadmittedConnection is the gap between
-// asking whether anything still reaches a connection and acting on the answer.
-//
-// A probe lets go of a connection before it lets go of its slot, so checking
-// the holds again after the answer does not close it. A connection admitted
-// between the two has a slot, has recorded a fresh success and has let go of
-// its collection hold, and the older cleanup then deletes that fresh record on
-// the strength of an answer taken before any of it happened.
-//
-// The answer and what is done with it are one step now, with the admission
-// held still across both.
-func TestADeferredCleanupCannotEraseAReadmittedConnection(t *testing.T) {
-	const configured = "postgresql://u:p@127.0.0.1:1/app?sslmode=disable"
-	stores := NewStoresWithLimits(slots.Limits{Contexts: 4, Idle: time.Nanosecond}, []string{configured})
-
-	const discoverer, child = "discoverer", "child"
-
-	// A context discovered the connection, and work is holding it.
-	stores.LastSuccess.Own(discoverer, child, "b")()
-	busy := stores.LastSuccess.Hold(child)
-
-	// That context expires, and the cleanup for the connection it discovered
-	// is held up by the work.
-	release, _, ok := stores.Slots.Admit(slots.Key{Kind: slots.Context, Name: discoverer})
-	if !ok {
-		t.Fatal("the discovering context was refused")
-	}
-	release()
-	if swept := stores.Slots.Sweep(); swept == 0 {
-		t.Fatal("nothing expired, so there is no deferred cleanup to race")
-	}
-
-	// The readmission happens after the cleanup has its answer, which is the
-	// ordering this is about. The real check runs and then this waits, so
-	// what is wrapped is the production one rather than a copy of it.
-	key := lastsuccess.Key{Engine: lastsuccess.EngineQuery, Target: child, Database: "b"}
-	var newLease func()
-	var readmitted sync.WaitGroup
-	production := stores.live
-	stores.LastSuccess.WatchLive(func(id string, act func(bool)) {
-		production(id, func(reachable bool) {
-			if id == child && newLease == nil {
-				readmitted.Add(1)
-				go func() {
-					defer readmitted.Done()
-					// Admitted in its own right, recording a success, then
-					// done collecting. Its slot is still held, which is what
-					// a probe looks like between one request's collection
-					// ending and the request ending.
-					lease, _, ok := stores.Slots.Admit(slots.Key{Kind: slots.Context, Name: child})
-					if !ok {
-						return
-					}
-					newLease = lease
-					collecting := stores.LastSuccess.Hold(child)
-					stores.LastSuccess.Record(key, time.Now())
-					collecting()
-				}()
-				// Long enough for that to finish if anything lets it.
-				time.Sleep(50 * time.Millisecond)
-			}
-			act(reachable)
-		})
-	})
-
-	// The older work ends, which is what finishes the deferred cleanup.
-	busy()
-	readmitted.Wait()
-	if newLease != nil {
-		defer newLease()
-	}
-
-	if _, ok := stores.LastSuccess.At(key); !ok {
-		t.Error("a deferred cleanup deleted the record of a connection admitted after it took its answer")
-	}
-}
-
-// TestTheRetirementHappensInsideTheAnswer is the shape that closes the gap,
-// asserted where a race cannot be relied on to show it.
-//
-// The previous case says a connection readmitted during the answer keeps its
-// record, and it says that whether the retirement runs inside the answer or
-// just after it, because the window after it is narrow. What makes the window
-// not exist is the retirement happening while the admission is still held,
-// and that is observable: by the time the check hands back, the retirement it
-// authorised has already happened.
-func TestTheRetirementHappensInsideTheAnswer(t *testing.T) {
-	stores := NewStoresWithLimits(slots.Limits{Contexts: 4, Idle: time.Nanosecond}, nil)
-
-	const discoverer, child = "discoverer", "child"
-	stores.LastSuccess.Own(discoverer, child, "b")()
-	key := lastsuccess.Key{Engine: lastsuccess.EngineQuery, Target: child, Database: "b"}
-	stores.LastSuccess.Record(key, time.Now())
-	busy := stores.LastSuccess.Hold(child)
-
-	release, _, ok := stores.Slots.Admit(slots.Key{Kind: slots.Context, Name: discoverer})
-	if !ok {
-		t.Fatal("the discovering context was refused")
-	}
-	release()
-	if swept := stores.Slots.Sweep(); swept == 0 {
-		t.Fatal("nothing expired, so there is no deferred cleanup")
-	}
-	if _, ok := stores.LastSuccess.At(key); !ok {
-		t.Fatal("the record went while work was holding the connection, so there is nothing deferred")
-	}
-
-	var settled bool
-	production := stores.live
-	stores.LastSuccess.WatchLive(func(id string, act func(bool)) {
-		production(id, func(reachable bool) {
-			act(reachable)
-			if id == child {
-				_, stillThere := stores.LastSuccess.At(key)
-				settled = !stillThere
-			}
-		})
-	})
-
-	busy()
-
-	if !settled {
-		t.Error("the check handed back before the retirement it authorised had happened, which is the window an admission fits in")
-	}
-	if _, ok := stores.LastSuccess.At(key); ok {
-		t.Error("the deferred retirement never happened at all")
-	}
-}
-
 // writeStateFile puts a configuration file where a test can load it.
 func writeStateFile(t *testing.T, body string) *config.Config {
 	t.Helper()
@@ -510,12 +342,11 @@ func TestNoFileAtAllIsUnset(t *testing.T) {
 //
 // A profile is a set of collectors and a connection context is a connection.
 // Neither counts databases, and a server with many of them must not consume
-// what a scraper's selections are allowed.
+// what a scraper's selections are allowed. The schedules a connection keeps
+// hold one name per selected database, and those are not slots.
 func TestDatabasesDoNotSpendTheLimits(t *testing.T) {
 	stores := NewStoresWithLimits(slots.Limits{Profiles: 1, Contexts: 1, Idle: time.Hour}, nil)
 
-	// One profile and one connection, with a hundred databases discovered
-	// under that connection.
 	release, _, ok := stores.Slots.Admit(
 		slots.Key{Kind: slots.Profile, Name: "collector:stat_user_tables"},
 		slots.Key{Kind: slots.Context, Name: "one"})
@@ -524,13 +355,13 @@ func TestDatabasesDoNotSpendTheLimits(t *testing.T) {
 	}
 	defer release()
 
+	// A hundred databases scheduled under that one connection and profile.
+	members := make([]string, 0, 100)
 	for i := 0; i < 100; i++ {
-		name := fmt.Sprintf("db%03d", i)
-		stores.LastSuccess.Own("one", "one/"+name, name)()
-		stores.LastSuccess.Record(lastsuccess.Key{
-			Engine: lastsuccess.EngineCollector, Target: "one/" + name, Database: name,
-			Collector: "stat_user_tables"}, time.Now())
+		members = append(members, fmt.Sprintf("db%03d", i))
 	}
+	key := rotation.Key{Engine: slots.EngineCollector, Target: "one", Profile: "stat_user_tables"}
+	stores.Rotation.Next(key, members)
 
 	if held := stores.Slots.Held(slots.Profile); held != 1 {
 		t.Errorf("%d profile slots after a hundred databases, want 1", held)
@@ -538,7 +369,7 @@ func TestDatabasesDoNotSpendTheLimits(t *testing.T) {
 	if held := stores.Slots.Held(slots.Context); held != 1 {
 		t.Errorf("%d connection slots after a hundred databases, want 1", held)
 	}
-	if len(stores.LastSuccess.Owned("one")) != 100 {
-		t.Errorf("%d databases are owned, so the fixture did not discover a hundred", len(stores.LastSuccess.Owned("one")))
+	if waiting := stores.Rotation.Waiting(key); waiting != len(members)-1 {
+		t.Errorf("the schedule holds %d names, want the %d still waiting", waiting, len(members)-1)
 	}
 }

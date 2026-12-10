@@ -21,13 +21,11 @@ import (
 	"regexp"
 	"sort"
 	"strings"
-	"time"
 
 	"github.com/go-kit/log/level"
 	"github.com/percona/postgres_exporter/config"
 	"github.com/percona/postgres_exporter/internal/admission"
 	"github.com/percona/postgres_exporter/internal/dbselect"
-	"github.com/percona/postgres_exporter/internal/lastsuccess"
 	"github.com/percona/postgres_exporter/internal/targetid"
 	"github.com/prometheus/client_golang/prometheus"
 )
@@ -113,11 +111,6 @@ type scrapeTarget struct {
 type discovery struct {
 	targets    []scrapeTarget
 	discovered int
-	// release ends the holds this pass took on the connections it built.
-	// Called when the request is done with them, which is not when one
-	// database's collection finishes: a request can record under a connection
-	// at any point before it ends.
-	release []func()
 	// excluded holds the databases the operator's exclude list matched.
 	excluded []databaseRef
 	// notIncluded counts databases a non-empty include list left out.
@@ -175,14 +168,6 @@ func masterSeed(dsns []string) string {
 	return master
 }
 
-// done ends every hold this pass took on the connections it built.
-func (d *discovery) done() {
-	for _, release := range d.release {
-		release()
-	}
-	d.release = nil
-}
-
 func (e *Exporter) discoverDatabaseDSNs() discovery {
 	d := discovery{ok: true}
 
@@ -236,11 +221,6 @@ func (e *Exporter) discoverSeed(dsn string, d *discovery) []scrapeTarget {
 	}
 	seedID := identityOf(seed)
 	dsns[seed] = databaseRef{server: fingerprint, identity: seedID}
-
-	// Before the read, not after it. What this may authorise forgetting is
-	// what was already there when it began looking, and a read that finishes
-	// late must not erase a record a newer scrape has just written.
-	taken := time.Now()
 
 	catalog, connected, err := e.getDatabaseNames(dsn)
 	if connected {
@@ -302,31 +282,8 @@ func (e *Exporter) discoverSeed(dsn string, d *discovery) []scrapeTarget {
 			// just append new dbname to override.
 			dsn = fmt.Sprintf("%s dbname=%s", dsnConnstring, databaseName)
 		}
-		id := identityOf(dsn)
-		// Registered as built from this seed, and held until this request is
-		// done with it. The relation is what lets this seed's catalogue
-		// decide the connection's state is gone, and the hold is what stops
-		// another request's catalogue read retiring it while this one is
-		// still recording under it.
-		d.release = append(d.release, e.lastSuccess.Own(seedID, id, databaseName))
-		dsns[dsn] = databaseRef{server: fingerprint, datname: databaseName, identity: id}
+		dsns[dsn] = databaseRef{server: fingerprint, datname: databaseName, identity: identityOf(dsn)}
 	}
-
-	// A complete, successful read of every database the server has. Only this
-	// can authorise forgetting one: a name missing from a filtered read may
-	// have lost CONNECT, and a name missing from a failed or partial read was
-	// never looked for. Every path above this returns before reaching here.
-	//
-	// After the connections above are built, not before. What a catalogue
-	// authorises acting on is the state held under those connections, and
-	// this scrape's are registered as its own in the loop. Running first
-	// would leave a database created since the last scrape unconfirmed, so
-	// an older census finishing later could remove it.
-	e.applyCensus(lastsuccess.Census{
-		Target:    seedID,
-		Taken:     taken,
-		Databases: nameSet(inventory(catalog)),
-	})
 
 	return targetsOf(seed, dsns)
 }
@@ -346,20 +303,6 @@ func targetsOf(seed string, dsns map[string]databaseRef) []scrapeTarget {
 // sortTargets puts targets in a fixed order.
 func sortTargets(targets []scrapeTarget) {
 	sort.Slice(targets, func(i, j int) bool { return targets[i].dsn < targets[j].dsn })
-}
-
-// applyCensus hands a census to the stores that keep per-database state.
-//
-// Separate from the read so the refusal is in one place: a caller that has
-// anything less than a complete successful inventory does not reach it.
-//
-// Only removals are logged. A confirmation happens on every scrape of every
-// database and says nothing happened, which is not worth a line in a log.
-func (e *Exporter) applyCensus(c lastsuccess.Census) {
-	if _, removed := e.lastSuccess.Apply(c); removed > 0 {
-		level.Info(logger).Log("msg", "Forgot databases the server no longer has",
-			"target", c.Target, "records", removed)
-	}
 }
 
 // nameSet turns a list of database names into a set.
@@ -490,12 +433,7 @@ func (e *Exporter) scrapeDSN(ch chan<- prometheus.Metric, target *scrapeTarget) 
 	// that cannot be labelled is not a reason to collect nothing.
 	if server.datname == "" {
 		forSelection := serverNeedsDatabaseName(server)
-		// The freshness diagnostic needs the name too, and it is published for
-		// every database, not only the ones a query restricts itself to. Asked
-		// once: after the first success the store knows the name, and asking
-		// again would be a round trip per scrape for an answer already held.
-		remembered, _, known := e.lastSuccess.Latest(lastsuccess.EngineQuery, lastsuccess.OneCollector, target.identity, e.collectorName)
-		if forSelection || serverCachesANamespace(server) || !known {
+		if forSelection || serverCachesANamespace(server) {
 			var name string
 			if err := server.db.QueryRowContext(e.ctx, "SELECT current_database()").Scan(&name); err != nil {
 				if forSelection {
@@ -503,12 +441,9 @@ func (e *Exporter) scrapeDSN(ch chan<- prometheus.Metric, target *scrapeTarget) 
 				}
 				level.Warn(logger).Log("msg", "Could not determine the current database, so this scrape is reported without one",
 					"server", server, "err", err)
-				server.datname = remembered
 			} else {
 				server.datname = name
 			}
-		} else {
-			server.datname = remembered
 		}
 	}
 

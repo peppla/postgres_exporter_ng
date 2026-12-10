@@ -38,7 +38,6 @@ import (
 	"github.com/go-kit/log"
 	_ "github.com/lib/pq"
 	"github.com/percona/postgres_exporter/internal/dbselect"
-	"github.com/percona/postgres_exporter/internal/lastsuccess"
 	"github.com/percona/postgres_exporter/internal/rotation"
 	"github.com/prometheus/client_golang/prometheus"
 	"golang.org/x/sync/semaphore"
@@ -108,7 +107,7 @@ func TestOnARealConnectionTheHealthyCaseRunsAndTheEndedCaseDoesNot(t *testing.T)
 	t.Cleanup(cancelLive)
 	var healthy localOutcome
 	healthySeries := unitSeries(func(ch chan<- prometheus.Metric) {
-		healthy = runLocalCollectors(live, local, inst, ch, log.NewNopLogger(), "app", lastsuccess.New())
+		healthy = runLocalCollectors(live, local, inst, ch, log.NewNopLogger(), "app")
 	})
 	if healthy.ran != 1 || ran.Load() != 1 {
 		t.Fatalf("the healthy case did not run: outcome %+v, %d runs", healthy, ran.Load())
@@ -122,7 +121,7 @@ func TestOnARealConnectionTheHealthyCaseRunsAndTheEndedCaseDoesNot(t *testing.T)
 	t.Cleanup(cancelExpired)
 	var ended localOutcome
 	endedSeries := unitSeries(func(ch chan<- prometheus.Metric) {
-		ended = runLocalCollectors(expired, local, inst, ch, log.NewNopLogger(), "app", lastsuccess.New())
+		ended = runLocalCollectors(expired, local, inst, ch, log.NewNopLogger(), "app")
 	})
 
 	if got := ran.Load(); got != 0 {
@@ -164,17 +163,16 @@ func TestTheOtherDatabasePathReachesItsCollectors(t *testing.T) {
 
 	run := func(ctx context.Context) (databaseOutcome, map[string]MetricResult) {
 		p := PostgresCollector{
-			Collectors:  local,
-			logger:      log.NewNopLogger(),
-			ctx:         ctx,
-			connSema:    semaphore.NewWeighted(2),
-			dbWorkers:   2,
-			lastSuccess: lastsuccess.New(),
-			instance:    &instance{dsn: dsn, name: "live"},
+			Collectors: local,
+			logger:     log.NewNopLogger(),
+			ctx:        ctx,
+			connSema:   semaphore.NewWeighted(2),
+			dbWorkers:  2,
+			instance:   &instance{dsn: dsn, name: "live"},
 		}
 		var outcome databaseOutcome
 		published := publishedByReason(func(ch chan<- prometheus.Metric) {
-			outcome = p.collectDatabase(ch, target, local, "live", selectionOf(local))
+			outcome = p.collectDatabase(ch, target, local, "live")
 		})
 		return outcome, published
 	}
@@ -284,7 +282,6 @@ func TestTheFanOutPathDefersUnitsAfterItsConnectionWorked(t *testing.T) {
 	t.Cleanup(func() { delete(collectorScopes, "stat_fixture_live") })
 
 	target := dbTarget{datname: "postgres", dsn: dsn}
-	store := lastsuccess.New()
 
 	run := func(n int64, err error) (databaseOutcome, map[string]MetricResult, *atomic.Int32, *atomic.Int64) {
 		var ran atomic.Int32
@@ -292,17 +289,16 @@ func TestTheFanOutPathDefersUnitsAfterItsConnectionWorked(t *testing.T) {
 		ctx := newCountedCheck(context.Background(), n)
 		local := map[string]Collector{"stat_fixture_live": reportingCollector{ran: &ran, atRun: &atRun, ctx: ctx, err: err}}
 		p := PostgresCollector{
-			Collectors:  local,
-			logger:      log.NewNopLogger(),
-			ctx:         ctx,
-			connSema:    semaphore.NewWeighted(2),
-			dbWorkers:   2,
-			lastSuccess: store,
-			instance:    &instance{dsn: dsn, name: "live"},
+			Collectors: local,
+			logger:     log.NewNopLogger(),
+			ctx:        ctx,
+			connSema:   semaphore.NewWeighted(2),
+			dbWorkers:  2,
+			instance:   &instance{dsn: dsn, name: "live"},
 		}
 		var outcome databaseOutcome
 		published := publishedByFamilyAndReason(func(ch chan<- prometheus.Metric) {
-			outcome = p.collectDatabase(ch, target, local, "live", selectionOf(local))
+			outcome = p.collectDatabase(ch, target, local, "live")
 		})
 		return outcome, published, &ran, &atRun
 	}
@@ -373,7 +369,6 @@ func TestTheControlDatabasePathDefersUnitsAfterItsConnectionWorked(t *testing.T)
 	collectorScopes["stat_fixture_live"] = scopeDatabase
 	t.Cleanup(func() { delete(collectorScopes, "stat_fixture_live") })
 
-	store := lastsuccess.New()
 	run := func(n int64) (map[string]MetricResult, *atomic.Int32, *atomic.Int64) {
 		var ran atomic.Int32
 		var atRun atomic.Int64
@@ -391,7 +386,6 @@ func TestTheControlDatabasePathDefersUnitsAfterItsConnectionWorked(t *testing.T)
 			// fan-out database's series beside the control's, and the counts
 			// below are about the control database's own attempt.
 			includeDatabases: dbselect.Of([]string{controlName}),
-			lastSuccess:      store,
 			instance:         &instance{dsn: dsn, name: "live"},
 		}
 		published := publishedByFamilyAndReason(func(ch chan<- prometheus.Metric) {
@@ -559,7 +553,6 @@ func TestCollectOffersADifferentDatabaseFirstEachScrape(t *testing.T) {
 			connSema:         semaphore.NewWeighted(1),
 			dbWorkers:        1,
 			includeDatabases: dbselect.Of(selected),
-			lastSuccess:      lastsuccess.New(),
 			rotation:         store,
 			instance:         &instance{dsn: dsn, name: "live"},
 		}
