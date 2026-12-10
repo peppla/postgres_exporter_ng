@@ -283,7 +283,7 @@ Whether this server is a standby, and how far behind it is.
 | Labels | none |
 | Cardinality | two series per server |
 | Reset | none |
-| Availability | all versions; the lag is meaningful only on a standby and reads zero on a primary. Enabled by default in this exporter. |
+| Availability | all versions; the lag is meaningful only on a standby and reads zero on a primary. Not available on Aurora, where the collector publishes `pg_scrape_collector_unsupported` with `reason="distribution"` and no `pg_scrape_collector_success`. Enabled by default in this exporter. |
 | Partial failure | the collector fails as a unit |
 
 | metric | type | unit | versions | what it measures |
@@ -425,7 +425,7 @@ I/O by backend type, object and context, from `pg_stat_io`.
 | Labels | `backend_type`, `io_object`, `io_context` |
 | Cardinality | one series per combination the server reports, which is bounded by PostgreSQL's own enumerations and is around a hundred per metric |
 | Reset | `pg_stat_reset_shared('io')`, and a crash that loses the statistics file |
-| Availability | `pg_stat_io` was added in PostgreSQL 16, so nothing here is published on 15. Disabled by default in this exporter. |
+| Availability | `pg_stat_io` was added in PostgreSQL 16, so nothing here is published on 15. On 15 the collector publishes `pg_scrape_collector_unsupported` with `reason="version"` and no `pg_scrape_collector_success`, because it cannot run rather than having nothing to report. Disabled by default in this exporter. |
 | Partial failure | the collector fails as a unit |
 
 Times here are milliseconds, which the names do not say, and they are zero
@@ -652,7 +652,7 @@ The WAL receiver on a standby.
 | Labels | `upstream_host`, `slot_name`, `status` |
 | Cardinality | one series per metric on a standby, none on a primary |
 | Reset | the LSNs are taken modulo 2^52 before publishing, so they wrap, and a wrap looks like a counter reset |
-| Availability | all versions. Publishes nothing on a primary, where `pg_stat_wal_receiver` is empty, and nothing on Aurora. Enabled by default in this exporter. A row with any NULL in it is skipped entirely |
+| Availability | all versions. Publishes nothing on a primary, where `pg_stat_wal_receiver` is empty, which is a supported collector with nothing to report and counts as a success. Not available on Aurora, where the collector publishes `pg_scrape_collector_unsupported` with `reason="distribution"` and no `pg_scrape_collector_success`. The two cases are different and now read differently. Enabled by default in this exporter. A row with any NULL in it is skipped entirely |
 | Partial failure | the collector fails as a unit |
 
 The LSN and time metrics are published as counters. A timestamp is not a
