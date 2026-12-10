@@ -675,9 +675,15 @@ func TestAClusterCollectorThatCannotRunDoesNotTouchDatabaseCoverage(t *testing.T
 		t.Errorf("datname is %q, want empty for a cluster collector", got.labels["datname"])
 	}
 
-	// And no effect on the database counts.
-	if n := published["pg_collector_databases_unsupported//"].value; n != 0 {
-		t.Errorf("databases_unsupported is %v, want 0: a cluster collector has no database to leave uncovered", n)
+	// And no effect on the database counts. The series has to be there to
+	// read: an absent gauge reads as the zero value, so a check for zero
+	// alone would pass whether the count is right or the metric is missing.
+	count, found := published["pg_collector_databases_unsupported//"]
+	if !found {
+		t.Fatalf("databases_unsupported was not published at all: %v", published)
+	}
+	if count.value != 0 {
+		t.Errorf("databases_unsupported is %v, want 0: a cluster collector has no database to leave uncovered", count.value)
 	}
 	scraped := published["pg_collector_databases_scraped//"].value
 	attempted := published["pg_collector_databases_attempted//"].value
