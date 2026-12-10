@@ -76,7 +76,7 @@ func (c *PGReplicationCollector) Update(ctx context.Context, instance *instance,
 		return err
 	}
 	if aurora {
-		return nil
+		return Unsupported(UnsupportedDistribution)
 	}
 
 	row := db.QueryRowContext(ctx,
