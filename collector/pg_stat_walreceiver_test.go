@@ -31,9 +31,16 @@ func TestPGStatWalReceiverCollectorWithFlushedLSN(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Error opening a stub db connection: %s", err)
 	}
+
+	// A standard server, stubbed because this collector asks before it
+	// measures. An unseen host so the answer is not served from the cache
+	// another test filled in.
+	mock.ExpectQuery("aurora_version").
+		WillReturnRows(sqlmock.NewRows([]string{"exists"}).AddRow(false))
+
 	defer db.Close()
 
-	inst := &instance{db: db}
+	inst := &instance{db: db, dsn: unseenHost("walreceiver")}
 	infoSchemaColumns := []string{
 		"column_name",
 	}
@@ -114,9 +121,16 @@ func TestPGStatWalReceiverCollectorWithNoFlushedLSN(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Error opening a stub db connection: %s", err)
 	}
+
+	// A standard server, stubbed because this collector asks before it
+	// measures. An unseen host so the answer is not served from the cache
+	// another test filled in.
+	mock.ExpectQuery("aurora_version").
+		WillReturnRows(sqlmock.NewRows([]string{"exists"}).AddRow(false))
+
 	defer db.Close()
 
-	inst := &instance{db: db}
+	inst := &instance{db: db, dsn: unseenHost("walreceiver")}
 	infoSchemaColumns := []string{
 		"column_name",
 	}

@@ -262,11 +262,26 @@ func (s *Servers) Close() {
 
 // distributionOf reports which PostgreSQL distribution this server is,
 // detecting it on first use under the caller's budget.
-func (s *Server) distributionOf(ctx context.Context) string {
+//
+// The budget bounds the query, not the wait for it. distribution.Get holds one
+// package-wide lock across its SQL, so a cold lookup on one server delays a
+// cold lookup on every other one, and that waiting is not something a context
+// can cut short. It predates this and is recorded in
+// notes/distribution-lock-assessment.md.
+//
+// A detection that failed is returned as an error rather than as a
+// distribution. The custom queries pick their SQL by this answer, so taking
+// the standard variant on a failed read would silently run the wrong query on
+// Aurora and report whatever it produced as the server's numbers.
+func (s *Server) distributionOf(ctx context.Context) (string, error) {
 	if s.distribution == "" {
-		s.distribution = distribution.Get(ctx, s.dsn, s.db)
+		found, err := distribution.Get(ctx, s.dsn, s.db)
+		if err != nil {
+			return "", err
+		}
+		s.distribution = found
 	}
-	return s.distribution
+	return s.distribution, nil
 }
 
 // waitBeforeRetry sleeps between connection attempts, and stops waiting when
