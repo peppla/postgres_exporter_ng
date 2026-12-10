@@ -42,7 +42,19 @@ var (
 // ctx bounds the detection query. It runs inside a scrape's budget, before any
 // collector does its work, so without one a slow server held the whole request
 // open past its deadline at a phase nothing was watching.
-func Get(ctx context.Context, dsn string, db *sql.DB) string {
+// Get says which distribution this server is, or why it could not be found
+// out.
+//
+// One package-wide lock is held across the query, so a cold lookup on one
+// server delays a cold lookup on every other one, whatever their own deadlines
+// say. That predates the error handling below and is assessed separately.
+//
+// A failed detection is an error and is not an answer. It used to fall through
+// to Standard and be cached, so one read that failed classified the server for
+// the life of the process: an Aurora server stayed standard, the guards that
+// skip it never fired, and the collectors went on running queries it does not
+// have. Nothing is cached unless the server answered.
+func Get(ctx context.Context, dsn string, db *sql.DB) (string, error) {
 	fingerprint, err := parseFingerprint(dsn)
 	if err != nil {
 		fingerprint = dsn
@@ -52,23 +64,36 @@ func Get(ctx context.Context, dsn string, db *sql.DB) string {
 	defer mtx.Unlock()
 
 	if cached, ok := cache[fingerprint]; ok {
-		return cached
+		return cached, nil
 	}
 
 	// Detect Aurora by checking if aurora_version function exists.
 	row := db.QueryRowContext(ctx, "SELECT to_regproc('aurora_version') IS NOT NULL;")
 	var detected bool
-	if err := row.Scan(&detected); err == nil && detected {
-		cache[fingerprint] = Aurora
-		return Aurora
+	if err := row.Scan(&detected); err != nil {
+		return "", fmt.Errorf("reading which distribution %s is: %w", fingerprint, err)
 	}
 
-	cache[fingerprint] = Standard
-	return Standard
+	found := Standard
+	if detected {
+		found = Aurora
+	}
+	cache[fingerprint] = found
+	return found, nil
 }
 
-func IsAurora(ctx context.Context, dsn string, db *sql.DB) bool {
-	return Get(ctx, dsn, db) == Aurora
+// IsAurora says whether this server is Aurora, and whether that is known.
+//
+// A caller that cannot find out must not treat the answer as either one. A
+// collector skipping Aurora has to report the failed detection rather than
+// skip, and a caller choosing a query variant has to report it rather than
+// quietly take the standard one.
+func IsAurora(ctx context.Context, dsn string, db *sql.DB) (bool, error) {
+	found, err := Get(ctx, dsn, db)
+	if err != nil {
+		return false, err
+	}
+	return found == Aurora, nil
 }
 
 func parseFingerprint(dsn string) (string, error) {

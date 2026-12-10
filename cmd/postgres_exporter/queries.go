@@ -288,7 +288,11 @@ func parseUserQueries(content []byte, dist string) (map[string]intermediateMetri
 // TODO: test code for all cu.
 // TODO: the YAML this supports is "non-standard" - we should move away from it.
 func addQueries(ctx context.Context, content []byte, pgVersion semver.Version, server *Server) error {
-	metricMaps, newQueryOverrides, err := parseUserQueries(content, server.distributionOf(ctx))
+	dist, err := server.distributionOf(ctx)
+	if err != nil {
+		return err
+	}
+	metricMaps, newQueryOverrides, err := parseUserQueries(content, dist)
 	if err != nil {
 		return err
 	}
