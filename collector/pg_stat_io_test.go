@@ -145,8 +145,15 @@ func TestPGStatIOCollectorPrePostgreSQL16(t *testing.T) {
 		defer close(ch)
 		c := PGStatIOCollector{}
 
-		if err := c.Update(context.Background(), inst, ch); err != nil {
-			t.Errorf("Error calling PGStatIOCollector.Update: %s", err)
+		// Not an error: the server does not have pg_stat_io, which it
+		// reports rather than returning a success it cannot back.
+		err := c.Update(context.Background(), inst, ch)
+		reason, ok := unsupportedReason(err)
+		if !ok {
+			t.Errorf("a collector that cannot run on PostgreSQL 15 returned %v, want an unsupported result", err)
+		}
+		if reason != UnsupportedVersion {
+			t.Errorf("the reason is %q, want %q", reason, UnsupportedVersion)
 		}
 	}()
 
@@ -155,6 +162,8 @@ func TestPGStatIOCollectorPrePostgreSQL16(t *testing.T) {
 		t.Errorf("There were unfulfilled expectations: %s", err)
 	}
 
+	// No measurement series. The unsupported status is published by execute,
+	// which is what owns a collector's outcome, and not by the collector.
 	for range ch {
 		t.Error("Don't expect any metrics for PostgreSQL < 16")
 	}

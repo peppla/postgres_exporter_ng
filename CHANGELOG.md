@@ -1,5 +1,42 @@
 ## [Unreleased]
 
+* [CHANGE] A collector the server cannot run now says so instead of reporting
+  success. Three collectors return before running any SQL, because the
+  PostgreSQL version or the distribution does not have what they read:
+  `stat_io` below PostgreSQL 16, and `replication` and `stat_wal_receiver` on
+  Aurora. Each used to return no error, which `pg_scrape_collector_success 1`
+  then reported as a collector that had just worked. They now publish
+  `pg_scrape_collector_unsupported` with `reason="version"` or
+  `reason="distribution"`, with no `pg_scrape_collector_success` beside it and
+  no measurement series of their own, because there is no measurement. Other
+  selected collectors still publish theirs for the same database. Two of the three are
+  enabled by default, so every Aurora server was reporting a success for a
+  collector that has never run. A database with one of these is counted in the
+  new `pg_collector_databases_unsupported` rather than in
+  `pg_collector_databases_scraped`: the selection asked for something this
+  server cannot provide, so the database is not covered. The collector
+  engine's coverage counts are now `scraped + failed + unsupported ==
+  attempted`. A database where a collector also failed is still counted as
+  failed, so a fault is never hidden behind an absent feature. Cluster-wide
+  collectors report their own status and do not enter the database counts. The
+  custom-query engine is unchanged: its queries carry no version or
+  distribution guards.
+* [BUGFIX] A failed distribution-detection query is reported as an error
+  rather than answered as a standard PostgreSQL server. The detection reads
+  `aurora_version()` once per host and port and cached whatever it got,
+  including a read that failed, so one failed query made the exporter treat
+  that server as standard for the life of the process and run the two
+  Aurora-guarded collectors against it. A failed read is now returned to the
+  caller, which reports the collector as failed, and nothing is cached, so the
+  next scrape asks again.
+* [CHANGE] Removed `pg_collector_last_success_timestamp_seconds`,
+  `pg_collector_database_last_success_timestamp_seconds` and
+  `pg_exporter_database_last_success_timestamp_seconds`, with the retained
+  state that served them. A scrape already reports what happened to every
+  database and every collector in it, and a timestamp from an earlier scrape
+  answers a question Prometheus answers from the series it already has.
+  Scheduling never depended on them. Per-scrape outcomes and both engines'
+  coverage counts are unaffected.
 * [CHANGE] A collector the scrape never started on a database it did reach is
   reported as a deferral rather than as a collector that failed. It publishes
   `pg_scrape_collector_deferred` with `reason="scrape_deadline"` or

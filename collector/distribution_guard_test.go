@@ -65,10 +65,13 @@ func TestAFailedDistributionReadIsReportedNotSkipped(t *testing.T) {
 	}
 }
 
-// TestAConfirmedAuroraIsStillSkipped is the control. Without it, a collector
-// that reported an error on every distribution read would pass the case above
-// while losing the skip the guards exist for.
-func TestAConfirmedAuroraIsStillSkipped(t *testing.T) {
+// TestAConfirmedAuroraReportsUnsupported is the control. Without it, a
+// collector that reported a plain error on every distribution read would pass
+// the case above while losing the distinction the guards exist for.
+//
+// Confirmed Aurora is not a failure and not a success. It is a server that
+// does not have what this collector reads, which is what it now says.
+func TestAConfirmedAuroraReportsUnsupported(t *testing.T) {
 	for _, tc := range []struct {
 		name  string
 		build func() Collector
@@ -91,8 +94,12 @@ func TestAConfirmedAuroraIsStillSkipped(t *testing.T) {
 			err = tc.build().Update(context.Background(), inst, ch)
 			wait()
 
-			if err != nil {
-				t.Fatalf("a confirmed Aurora server was not skipped: %v", err)
+			reason, ok := unsupportedReason(err)
+			if !ok {
+				t.Fatalf("a confirmed Aurora server came to %v, want an unsupported result", err)
+			}
+			if reason != UnsupportedDistribution {
+				t.Errorf("the reason is %q, want %q", reason, UnsupportedDistribution)
 			}
 			// No further expectation: a collector that ran its own queries
 			// anyway would fail here on a query with nothing standing ready.
