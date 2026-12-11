@@ -32,6 +32,7 @@ package collector
 
 import (
 	"context"
+	"fmt"
 	"testing"
 	"time"
 
@@ -54,17 +55,24 @@ func TestADatabaseThatRefusesConnectionsLeavesTheSelectedSet(t *testing.T) {
 	dsn := liveDSN(t)
 	inst := openLive(t, dsn)
 
-	const name = "unavailable_review"
+	// A name this run invents, and nothing is dropped to make room for it.
+	//
+	// The integration suite runs against whatever DATA_SOURCE_NAME points at,
+	// which can be a server somebody else is using. A fixed name cleared
+	// before use means a test deleting a database it did not create, and
+	// WITH (FORCE) means deleting it while someone is connected to it.
+	// Creating a name nothing else would have takes that away: the fixture
+	// either goes up on a free name or the case does not run.
+	name := fmt.Sprintf("unavailable_review_%d", time.Now().UnixNano())
 	db := inst.getDB()
-	if _, err := db.Exec("DROP DATABASE IF EXISTS " + name + " WITH (FORCE)"); err != nil {
-		t.Skipf("cannot clear %s, so this server cannot stage the case: %s", name, err)
-	}
 	if _, err := db.Exec("CREATE DATABASE " + name); err != nil {
 		t.Skipf("cannot create %s, so this server cannot stage the case: %s", name, err)
 	}
+	// Registered after the creation succeeded, so this only ever drops the
+	// database this test made.
 	t.Cleanup(func() {
 		_, _ = db.Exec("ALTER DATABASE " + name + " WITH ALLOW_CONNECTIONS true")
-		_, _ = db.Exec("DROP DATABASE IF EXISTS " + name + " WITH (FORCE)")
+		_, _ = db.Exec("DROP DATABASE " + name + " WITH (FORCE)")
 	})
 
 	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
