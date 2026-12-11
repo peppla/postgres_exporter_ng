@@ -406,26 +406,6 @@ func eligible(dbs []catalogDatabase) []catalogDatabase {
 	return out
 }
 
-// inventory returns every database the server reported, eligible or not.
-//
-// This is what can authorise forgetting a database: a name absent from a
-// complete read of pg_database is a database the server does not have. A name
-// absent from the eligible set may simply have lost CONNECT, and treating the
-// two alike would erase the history of a database that is still there.
-//
-// Nothing calls it yet. The read returns the rows it needs, so the bounded
-// cleanup that will use it does not have to change the query or take a second
-// snapshot of a server that has moved on in between.
-//
-//nolint:unused // the cleanup component this exists for is not written yet
-func inventory(dbs []catalogDatabase) []string {
-	out := make([]string, 0, len(dbs))
-	for _, db := range dbs {
-		out = append(out, db.name)
-	}
-	return out
-}
-
 // currentName returns the name of the database the connection is on, and
 // whether the catalog reported one. It is absent only if the current database
 // stopped being connectable while this connection was open, which is possible
