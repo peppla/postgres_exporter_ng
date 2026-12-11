@@ -78,7 +78,7 @@ var (
 	)
 	scrapeUnsupportedDesc = prometheus.NewDesc(
 		prometheus.BuildFQName(namespace, "scrape", "collector_unsupported"),
-		"1 for each selected collector this server cannot run, labelled with why: version for a PostgreSQL older than the feature the collector reads, distribution for a distribution that does not have it. Nothing is wrong with the server, so this is not a failure and carries no scrape_collector_success beside it, and no measurement series either, because there is no measurement. A database with one of these is counted in databases_unsupported rather than databases_scraped: the selection asked for something this server cannot provide, so the database is not covered. datname is empty for a cluster-wide collector, which reports its own status here and does not enter the database counts. Reasons are a closed set.",
+		"1 for each selected collector this server cannot run, labelled with why: version for a PostgreSQL older than the feature the collector reads, distribution for a distribution that does not have it. Nothing is wrong with the server, so this is not a failure and carries no scrape_collector_success beside it, and the collector it names publishes no measurement series either, because there is no measurement. Other selected collectors still publish theirs for the same database. A database with one of these is counted in databases_unsupported rather than databases_scraped: the selection asked for something this server cannot provide, so the database is not covered. datname is empty for a cluster-wide collector, which reports its own status here and does not enter the database counts. Reasons are a closed set.",
 		[]string{"collector", "datname", "reason"},
 		nil,
 	)
@@ -147,7 +147,7 @@ var (
 	)
 	collectorScrapedDesc = prometheus.NewDesc(
 		prometheus.BuildFQName(namespace, "collector", "databases_scraped"),
-		"Databases where every selected database-local collector ran without error. All of them, not the ones a scheduling decision happened to start, so a database whose collection was partly left out is not counted here. Not a claim that each collector read everything there was to read. A database where a selected collector cannot run on this server at all is in databases_unsupported instead, because nothing read it.",
+		"Databases where every selected database-local collector ran without error. All of them, not the ones a scheduling decision happened to start, so a database whose collection was partly left out is not counted here. Not a claim that each collector read everything there was to read. A database where a selected collector cannot run on this server at all is in databases_unsupported instead, because one of the collectors asked for could not run and so the database is not fully covered.",
 		[]string{"server"},
 		nil,
 	)

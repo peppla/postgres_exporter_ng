@@ -7,8 +7,9 @@
   Aurora. Each used to return no error, which `pg_scrape_collector_success 1`
   then reported as a collector that had just worked. They now publish
   `pg_scrape_collector_unsupported` with `reason="version"` or
-  `reason="distribution"` and no `pg_scrape_collector_success` beside it, and
-  no measurement series, because there is no measurement. Two of the three are
+  `reason="distribution"`, with no `pg_scrape_collector_success` beside it and
+  no measurement series of their own, because there is no measurement. Other
+  selected collectors still publish theirs for the same database. Two of the three are
   enabled by default, so every Aurora server was reporting a success for a
   collector that has never run. A database with one of these is counted in the
   new `pg_collector_databases_unsupported` rather than in
