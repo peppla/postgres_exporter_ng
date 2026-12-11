@@ -29,8 +29,8 @@ import (
 	"github.com/percona/postgres_exporter/internal/admission"
 	"github.com/percona/postgres_exporter/internal/dbselect"
 	"github.com/percona/postgres_exporter/internal/fanout"
-	"github.com/percona/postgres_exporter/internal/lastsuccess"
 	"github.com/percona/postgres_exporter/internal/rotation"
+	"github.com/percona/postgres_exporter/internal/slots"
 	"github.com/percona/postgres_exporter/internal/targetid"
 	"github.com/prometheus/client_golang/prometheus"
 	"golang.org/x/sync/semaphore"
@@ -42,7 +42,12 @@ var (
 	initiatedCollectors    = make(map[string]Collector)
 	collectorState         = make(map[string]*bool)
 	collectorScopes        = make(map[string]collectorScope)
-	forcedCollectors       = map[string]bool{} // collectors which have been explicitly enabled or disabled
+	// collectorDefaults is whether each collector runs unless an operator
+	// turns it off. Kept because the catalogue states it for every collector
+	// and nothing compared the two, so it drifted: stat_wal_receiver was
+	// switched on in PR 20 and its catalogue entry went on saying it was off.
+	collectorDefaults = make(map[string]bool)
+	forcedCollectors  = map[string]bool{} // collectors which have been explicitly enabled or disabled
 )
 
 const (
@@ -65,22 +70,16 @@ var (
 		[]string{"collector", "datname"},
 		nil,
 	)
-	collectorLastSuccessDesc = prometheus.NewDesc(
-		prometheus.BuildFQName(namespace, "collector", "last_success_timestamp_seconds"),
-		"When this collector last ran on this database without error, as seconds since the epoch. Absent for a collector this process has never run successfully there, which is not the same as one that last succeeded at the epoch. The target label is this process's identity for the connection; it is not stable across restarts. datname is empty for a cluster-wide collector.",
-		[]string{"collector", "datname", "target"},
-		nil,
-	)
-	collectorDatabaseLastSuccessDesc = prometheus.NewDesc(
-		prometheus.BuildFQName(namespace, "collector", "database_last_success_timestamp_seconds"),
-		"When the database-local collectors this request selected last all ran on this database without error in one scrape, as seconds since the epoch. The selection is part of what is remembered, not a label: a request that asks for a subset gets the time that subset last completed, and cannot read or move the time a different selection completed. So two scrape jobs with different collect[] sets each see their own, separated by their own target labels. Absent for a selection this process has never completed here, which is not the same as one completed at the epoch. The target label is this process's identity for the connection; it is not stable across restarts.",
-		[]string{"datname", "target"},
-		nil,
-	)
 	scrapeSuccessDesc = prometheus.NewDesc(
 		prometheus.BuildFQName(namespace, "scrape", "collector_success"),
 		"postgres_exporter: Whether a collector succeeded. datname is the database a database-local collector ran against, and is empty for a cluster-wide collector. Absent for a collector this scrape never started, which is in scrape_collector_deferred instead.",
 		[]string{"collector", "datname"},
+		nil,
+	)
+	scrapeUnsupportedDesc = prometheus.NewDesc(
+		prometheus.BuildFQName(namespace, "scrape", "collector_unsupported"),
+		"1 for each selected collector this server cannot run, labelled with why: version for a PostgreSQL older than the feature the collector reads, distribution for a distribution that does not have it. Nothing is wrong with the server, so this is not a failure and carries no scrape_collector_success beside it, and the collector it names publishes no measurement series either, because there is no measurement. Other selected collectors still publish theirs for the same database. A database with one of these is counted in databases_unsupported rather than databases_scraped: the selection asked for something this server cannot provide, so the database is not covered. datname is empty for a cluster-wide collector, which reports its own status here and does not enter the database counts. Reasons are a closed set.",
+		[]string{"collector", "datname", "reason"},
 		nil,
 	)
 	scrapeDeferredDesc = prometheus.NewDesc(
@@ -131,11 +130,15 @@ var (
 		nil,
 	)
 	// What the database-local work came to. attempted and scraped are derived
-	// from the other three rather than counted beside them, so the two
-	// invariants cannot drift: attempted plus deferred is selected, and
-	// scraped plus failed is attempted. An exporter that has lost track of its
-	// own work is what these series exist to show, so they must not be able to
-	// disagree with each other.
+	// from the ones counted beside them rather than counted themselves, so the
+	// two invariants cannot drift: attempted plus deferred is selected, and
+	// scraped plus failed plus unsupported is attempted. An exporter that has
+	// lost track of its own work is what these series exist to show, so they
+	// must not be able to disagree with each other.
+	//
+	// The query engine has the same two equations without the unsupported
+	// term, because its custom queries carry no version or distribution
+	// guards and so can never be unsupported. Its counts are its own.
 	collectorAttemptedDesc = prometheus.NewDesc(
 		prometheus.BuildFQName(namespace, "collector", "databases_attempted"),
 		"Selected databases this scrape started database-local work on. Selected minus deferred.",
@@ -144,13 +147,19 @@ var (
 	)
 	collectorScrapedDesc = prometheus.NewDesc(
 		prometheus.BuildFQName(namespace, "collector", "databases_scraped"),
-		"Databases where every selected database-local collector ran without error. All of them, not the ones a scheduling decision happened to start, so a database whose collection was partly left out is not counted here. Not a claim that each collector read everything there was to read.",
+		"Databases where every selected database-local collector ran without error. All of them, not the ones a scheduling decision happened to start, so a database whose collection was partly left out is not counted here. Not a claim that each collector read everything there was to read. A database where a selected collector cannot run on this server at all is in databases_unsupported instead, because one of the collectors asked for could not run and so the database is not fully covered.",
 		[]string{"server"},
 		nil,
 	)
 	collectorFailedDesc = prometheus.NewDesc(
 		prometheus.BuildFQName(namespace, "collector", "databases_failed"),
 		"Databases this scrape started database-local work on and did not finish, because the connection failed, a collector failed, or the scrape ran out of room before every selected collector had its turn. Why it did not finish is in database_error. A database where nothing at all started is counted in databases_deferred instead, which is a different thing: an attempt that did not finish says work was done here, and a deferral says none was.",
+		[]string{"server"},
+		nil,
+	)
+	collectorUnsupportedDesc = prometheus.NewDesc(
+		prometheus.BuildFQName(namespace, "collector", "databases_unsupported"),
+		"Databases this scrape started database-local work on and did not cover, because a selected collector cannot run on this server: its PostgreSQL version or its distribution does not have what the collector reads. Nothing is wrong with these databases and they are never counted in databases_failed. Which collector and why is in scrape_collector_unsupported. A database where a collector also failed is counted in databases_failed instead, so a fault is not hidden behind an absent feature. Cluster-wide collectors report their own unsupported status and are not counted here, because this counts databases.",
 		[]string{"server"},
 		nil,
 	)
@@ -236,6 +245,7 @@ func registerCollector(name string, isDefaultEnabled bool, scope collectorScope,
 	flag := kingpin.Flag(flagName, flagHelp).Default(defaultValue).Action(collectorFlagAction(name)).Bool()
 	collectorState[name] = flag
 	collectorScopes[name] = scope
+	collectorDefaults[name] = isDefaultEnabled
 
 	// Register the create function for this collector
 	factories[name] = createFunc
@@ -263,14 +273,45 @@ type PostgresCollector struct {
 	dbWorkers int
 	ctx       context.Context
 
-	// lastSuccess outlives one scrape: how long a collector has been failing
-	// on a database cannot be answered from the scrape that is failing.
-	lastSuccess *lastsuccess.Store
-
 	// rotation outlives one scrape too, and for the same kind of reason: where
 	// the last scrape started is the one thing a new one cannot work out for
 	// itself. Nil means no rotation, so the order is the sorted one.
 	rotation *rotation.Store
+
+	// reached records that a connection to the server was opened during this
+	// collector's work. One of these is built per request, so it answers for
+	// the request and not for the process.
+	//
+	// A pointer, because this struct is passed and copied by value in several
+	// places and an atomic.Bool in it may not be. A copy shares the flag with
+	// the original, which is what a copy of one request's collector should do.
+	// Nil in a collector built as a literal rather than through the
+	// constructor, and then nothing is recorded and nothing asks.
+	reached *atomic.Bool
+}
+
+// markReached records that the server answered.
+func (p *PostgresCollector) markReached() {
+	if p.reached == nil {
+		return
+	}
+	p.reached.Store(true)
+}
+
+// ReachedServer says whether this collector opened a connection to the server
+// it was built for.
+//
+// What it is for is deciding whether the request that built it has learned
+// anything worth remembering. A request that never reached the server has
+// not, and the admission slot and the schedules behind it should go back
+// rather than describe a server nobody has spoken to.
+//
+// The control connection is what it answers about. The per-database
+// connections that follow are to the same server, so reaching the control
+// connection is reaching the server, and failing to reach it means none of
+// the rest was attempted.
+func (p *PostgresCollector) ReachedServer() bool {
+	return p.reached != nil && p.reached.Load()
 }
 
 type Option func(*PostgresCollector) error
@@ -315,7 +356,8 @@ func DatabaseScopedCollectors() []string { return scopedCollectors(scopeDatabase
 // NewPostgresCollector creates a new PostgresCollector.
 func NewPostgresCollector(logger log.Logger, excludeDatabases []string, dsn string, filters []string, options ...Option) (*PostgresCollector, error) {
 	p := &PostgresCollector{
-		logger: logger,
+		logger:  logger,
+		reached: new(atomic.Bool),
 	}
 	// Apply options to customize the collector
 	for _, o := range options {
@@ -413,15 +455,6 @@ func WithRotation(store *rotation.Store) Option {
 	}
 }
 
-// WithLastSuccess sets the process-owned record of when each collector last
-// ran without error on each database.
-func WithLastSuccess(store *lastsuccess.Store) Option {
-	return func(c *PostgresCollector) error {
-		c.lastSuccess = store
-		return nil
-	}
-}
-
 // WithDatabaseSelection sets which databases the database-local collectors run
 // against. Both lists remember whether they were configured, because an
 // explicitly empty include list selects no databases and an omitted one means
@@ -451,8 +484,6 @@ func (p PostgresCollector) Describe(ch chan<- *prometheus.Desc) {
 	ch <- collectorFailedDesc
 	ch <- collectorDeferredDesc
 	ch <- collectorDeferredDatabaseDesc
-	ch <- collectorLastSuccessDesc
-	ch <- collectorDatabaseLastSuccessDesc
 }
 
 // Collect implements the prometheus.Collector interface.
@@ -488,7 +519,6 @@ func (p PostgresCollector) Collect(ch chan<- prometheus.Metric) {
 		reason := deferralReason(decision)
 		level.Warn(p.logger).Log("msg", "Deferred the control connection", "reason", reason)
 		p.reportControlDeferral(ch, inst.name, controlName, databaseLocal, reason)
-		p.retainedForControl(ch, inst.dsn, controlName, cluster, local)
 		return
 	}
 	// Set up the database connection for the collector.
@@ -497,9 +527,13 @@ func (p PostgresCollector) Collect(ch chan<- prometheus.Metric) {
 		level.Error(p.logger).Log("msg", "Error opening connection to database", "err", err)
 		permit.Release()
 		p.reportControlFailure(ch, inst.name, controlName, dbselect.ReasonConnect, databaseLocal)
-		p.retainedForControl(ch, inst.dsn, controlName, cluster, local)
 		return
 	}
+	// The server answered. Recorded here rather than after the collectors run,
+	// because a collector that fails on a server we reached is an ordinary
+	// failure and the request still learned where this server's rotation had
+	// got to.
+	p.markReached()
 
 	// The catalog read is what the fan-out needs: which databases exist, and
 	// which of them configuration keeps. With no database-local collector
@@ -509,15 +543,10 @@ func (p PostgresCollector) Collect(ch chan<- prometheus.Metric) {
 	var sel dbSelection
 	if databaseLocal {
 		var err error
-		sel, err = selectDatabases(p.ctx, inst, p.excludeDatabases, p.includeDatabases, p.lastSuccess)
+		sel, err = selectDatabases(p.ctx, inst, p.excludeDatabases, p.includeDatabases)
 		if err != nil {
 			level.Error(p.logger).Log("msg", "Error listing databases", "err", err)
 		}
-		// Held until this request is finished with these connections, so a
-		// catalogue read in another request cannot retire one while this one
-		// is still recording under it.
-		defer sel.done()
-		p.applyCensus(inst.dsn, sel)
 	}
 	p.reportSelection(ch, inst.name, sel, databaseLocal)
 	selected := localSelected(sel, databaseLocal)
@@ -529,15 +558,14 @@ func (p PostgresCollector) Collect(ch chan<- prometheus.Metric) {
 	for name, c := range cluster {
 		go func(name string, c Collector) {
 			defer wg.Done()
-			execute(p.ctx, name, c, inst, ch, p.logger, "", p.lastSuccess)
+			execute(p.ctx, name, c, inst, ch, p.logger, "")
 		}(name, c)
 	}
 	wg.Wait()
 
-	// The selection this request made, which is the context its database-level
-	// freshness belongs to. A narrow request records and reads its own, so it
-	// neither claims a wider selection's coverage nor goes without a time of
-	// its own.
+	// The selection this request made, which names the profile its schedule
+	// belongs to. A narrow request walks its own set, so it neither claims a
+	// wider selection's coverage nor shares its order.
 	selection := selectionOf(local)
 	control := sel.controlTarget()
 
@@ -575,15 +603,14 @@ func (p PostgresCollector) Collect(ch chan<- prometheus.Metric) {
 		// path where such a request had no permit and omitted on the path
 		// where it worked, which is the same configuration reporting two
 		// different shapes.
-		p.reportOutcome(ch, inst.name, 0, 0, 0)
+		p.reportOutcome(ch, inst.name, 0, 0, 0, 0)
 		return
 	}
 
 	// Every selected database the fan-out opens a connection for, the
 	// configured connection database among them. It is an ordinary member here
-	// so that there is one path for what a database-local attempt comes to and
-	// one accounting of its freshness, rather than a second copy of both for
-	// one database.
+	// so that there is one path for what a database-local attempt comes to,
+	// rather than a second copy of it for one database.
 	//
 	// It costs one connection and one session setup for that database on every
 	// scrape that selects it for database-local work, including a server with
@@ -630,13 +657,13 @@ func (p PostgresCollector) Collect(ch chan<- prometheus.Metric) {
 		rotated = append(rotated, pending[i])
 	}
 
-	failed, deferred := p.collectDatabases(ch, rotated, local, inst.name, selection)
+	failed, deferred, unsupported := p.collectDatabases(ch, rotated, local, inst.name, selection)
 
 	// After the fan-out, because it is the only point where the numbers are
 	// known. Published even when they are zero, so that a scrape which
 	// deferred nothing says so rather than leaving a reader to wonder whether
 	// the series is missing or the exporter kept up.
-	p.reportOutcome(ch, inst.name, selected, failed, deferred)
+	p.reportOutcome(ch, inst.name, selected, failed, deferred, unsupported)
 }
 
 // rotationKey is the schedule this request's database-local work belongs to.
@@ -661,17 +688,19 @@ func (p PostgresCollector) rotationKey(dsn, selection string) rotation.Key {
 // Split out of Collect so this can be tested, which it could not be while it
 // sat behind a control connection a test has no way to open. The query engine's
 // scrapeTargets was split out of its scrape for the same reason.
-func (p PostgresCollector) collectDatabases(ch chan<- prometheus.Metric, pending []dbTarget, local map[string]Collector, server, selection string) (failed, deferred int) {
-	var deferredCount, failedCount atomic.Int32
+func (p PostgresCollector) collectDatabases(ch chan<- prometheus.Metric, pending []dbTarget, local map[string]Collector, server, selection string) (failed, deferred, unsupported int) {
+	var deferredCount, failedCount, unsupportedCount atomic.Int32
 	fanout.Run(len(pending), p.dbWorkers, func(i int) {
-		switch p.collectDatabase(ch, pending[i], local, server, selection) {
+		switch p.collectDatabase(ch, pending[i], local, server) {
 		case outcomeDeferred:
 			deferredCount.Add(1)
 		case outcomeFailed:
 			failedCount.Add(1)
+		case outcomeUnsupported:
+			unsupportedCount.Add(1)
 		}
 	})
-	return int(failedCount.Load()), int(deferredCount.Load())
+	return int(failedCount.Load()), int(deferredCount.Load()), int(unsupportedCount.Load())
 }
 
 // unitOutcome is what one collector's turn came to on one database.
@@ -691,13 +720,17 @@ const (
 	// unitDeferred: the collector never started, because the scrape had ended
 	// before its turn came.
 	unitDeferred
+	// unitUnsupported: the collector cannot run on this server, because of its
+	// version or its distribution. Nothing ran and nothing is wrong.
+	unitUnsupported
 )
 
 // localOutcome is what a database's database-local collectors came to together.
 type localOutcome struct {
-	ran      int
-	failed   int
-	deferred int
+	ran         int
+	failed      int
+	deferred    int
+	unsupported int
 	// reason names why the deferred collectors did not start, and is empty
 	// when none were deferred. One context ends one way and stays ended that
 	// way, so every collector deferred on one database shares this.
@@ -711,8 +744,8 @@ type localOutcome struct {
 // configuration fixes, so this is not where a database count turns into a
 // goroutine count. That is the fan-out across databases, which is bounded by
 // the connection limit.
-func runLocalCollectors(ctx context.Context, local map[string]Collector, inst *instance, ch chan<- prometheus.Metric, logger log.Logger, datname string, lastSuccess *lastsuccess.Store) localOutcome {
-	var ran, failed, deferred atomic.Int32
+func runLocalCollectors(ctx context.Context, local map[string]Collector, inst *instance, ch chan<- prometheus.Metric, logger log.Logger, datname string) localOutcome {
+	var ran, failed, deferred, unsupported atomic.Int32
 	var mu sync.Mutex
 	reason := ""
 
@@ -721,12 +754,14 @@ func runLocalCollectors(ctx context.Context, local map[string]Collector, inst *i
 	for name, c := range local {
 		go func(name string, c Collector) {
 			defer wg.Done()
-			outcome, why := execute(ctx, name, c, inst, ch, logger, datname, lastSuccess)
+			outcome, why := execute(ctx, name, c, inst, ch, logger, datname)
 			switch outcome {
 			case unitRan:
 				ran.Add(1)
 			case unitFailed:
 				failed.Add(1)
+			case unitUnsupported:
+				unsupported.Add(1)
 			default:
 				deferred.Add(1)
 				mu.Lock()
@@ -738,10 +773,11 @@ func runLocalCollectors(ctx context.Context, local map[string]Collector, inst *i
 	wg.Wait()
 
 	return localOutcome{
-		ran:      int(ran.Load()),
-		failed:   int(failed.Load()),
-		deferred: int(deferred.Load()),
-		reason:   reason,
+		ran:         int(ran.Load()),
+		failed:      int(failed.Load()),
+		deferred:    int(deferred.Load()),
+		unsupported: int(unsupported.Load()),
+		reason:      reason,
 	}
 }
 
@@ -760,39 +796,12 @@ const (
 	// outcomeDeferred: work never started, so nothing is known to be wrong
 	// with this database.
 	outcomeDeferred
+	// outcomeUnsupported: work was attempted and a selected database-local
+	// collector cannot run on this server. Nothing is wrong, and the database
+	// is not covered, because the selection asked for something the server
+	// cannot provide.
+	outcomeUnsupported
 )
-
-// applyCensus hands the server's own catalogue to the store that keeps
-// per-database state, which is what authorises forgetting a database.
-//
-// This engine applies its own. The query engine applies one too, but only a
-// request that runs application queries reaches that code, and a deployment
-// collecting nothing but built-in metrics never does. State that built-in
-// monitoring creates has to be maintained by built-in monitoring.
-//
-// Only a complete, successful, unfiltered read gets this far. A read that
-// failed leaves no inventory, and a filtered one is missing a database that
-// lost CONNECT, which is absent for a reason that has nothing to do with
-// existing.
-func (p PostgresCollector) applyCensus(dsn string, sel dbSelection) {
-	if !sel.catalogRead || sel.inventory == nil {
-		return
-	}
-	seed, _ := targetid.ID(dsn)
-	databases := make(map[string]struct{}, len(sel.inventory))
-	for _, name := range sel.inventory {
-		databases[name] = struct{}{}
-	}
-	_, removed := p.lastSuccess.Apply(lastsuccess.Census{
-		Target:    seed,
-		Taken:     sel.taken,
-		Databases: databases,
-	})
-	if removed > 0 {
-		level.Info(p.logger).Log("msg", "Forgot databases the server no longer has",
-			"target", seed, "records", removed)
-	}
-}
 
 // collectDatabase opens one database and runs the database-local collectors
 // against it.
@@ -800,13 +809,10 @@ func (p PostgresCollector) applyCensus(dsn string, sel dbSelection) {
 // A database that cannot be opened reports database_up 0 and nothing else. The
 // alternative is emitting no series for it at all, which reads the same as a
 // database that was never selected.
-func (p PostgresCollector) collectDatabase(ch chan<- prometheus.Metric, t dbTarget, local map[string]Collector, server, selection string) databaseOutcome {
-	target, _ := targetid.ID(t.dsn)
+func (p PostgresCollector) collectDatabase(ch chan<- prometheus.Metric, t dbTarget, local map[string]Collector, server string) databaseOutcome {
 	fail := func(reason string) {
 		ch <- prometheus.MustNewConstMetric(collectorDatabaseUpDesc, prometheus.GaugeValue, 0, server, t.datname)
 		ch <- prometheus.MustNewConstMetric(collectorDatabaseErrorDesc, prometheus.GaugeValue, 1, server, t.datname, reason)
-		p.publishRetained(ch, local, target, t.datname)
-		p.publishDatabaseFreshness(ch, target, t.datname, selection)
 	}
 	permit, decision := admission.Admit(p.ctx, p.connSema)
 	if decision != admission.Admitted {
@@ -832,17 +838,9 @@ func (p PostgresCollector) collectDatabase(ch chan<- prometheus.Metric, t dbTarg
 		ch <- prometheus.MustNewConstMetric(collectorDatabaseUpDesc, prometheus.GaugeValue, up, server, t.datname)
 		ch <- prometheus.MustNewConstMetric(collectorDeferredDatabaseDesc, prometheus.GaugeValue, 1,
 			server, t.datname, reason)
-		p.publishRetained(ch, local, target, t.datname)
-		p.publishDatabaseFreshness(ch, target, t.datname, selection)
 		return outcomeDeferred
 	}
 	defer permit.Release()
-
-	// Held for as long as this database is being collected. A catalogue read
-	// that started before this work can finish during it, and its list is then
-	// older than whatever this is in the middle of doing. Both engines share
-	// the store, so both have to protect their work the same way.
-	defer p.lastSuccess.Hold(target)()
 
 	dbInst, err := newInstance(t.dsn)
 	if err == nil {
@@ -860,19 +858,44 @@ func (p PostgresCollector) collectDatabase(ch chan<- prometheus.Metric, t dbTarg
 	// selected for the database, so a collector that fails, and a collector
 	// that never starts, both leave the database uncovered rather than letting
 	// the ones that did run speak for it.
-	//
-	// Stamped from before the work rather than after it, so the database-level
-	// time is never later than the collector times it summarises.
-	begin := time.Now()
-	outcome := runLocalCollectors(p.ctx, local, dbInst, ch, p.logger, t.datname, p.lastSuccess)
-	if outcome.ran != len(local) {
-		reportIncompleteDatabase(ch, server, t.datname, outcome)
-		p.publishDatabaseFreshness(ch, target, t.datname, selection)
+	outcome := runLocalCollectors(p.ctx, local, dbInst, ch, p.logger, t.datname)
+	if outcome.ran == len(local) {
+		return outcomeScraped
+	}
+
+	reportIncompleteDatabase(ch, server, t.datname, outcome)
+	return databaseResult(outcome)
+}
+
+// databaseResult is which category an attempted database lands in, given what
+// its collectors came to.
+//
+// Only reached when something did not run, so outcomeScraped is not among the
+// answers. The categories are exclusive, because a database is counted once.
+//
+// A real fault outranks an absent feature. A database where a collector failed
+// is failed, whatever else is true of it, so a fault is never hidden behind a
+// server that lacks something.
+//
+// With nothing failed, an unsupported collector decides it, including when
+// another collector was deferred. The deferral keeps its own series and its
+// reason, so it stays visible; what changes is which category the database
+// lands in, and unsupported is the more specific statement. A deferral says
+// the exporter ran out of room and might cover this next time. Unsupported
+// says this selection will never cover this server.
+//
+// A database whose collectors were only deferred stays failed, which is the
+// rule that was already here: the connection worked and the work did not
+// finish. Changing that is a separate contract question.
+func databaseResult(outcome localOutcome) databaseOutcome {
+	switch {
+	case outcome.failed > 0:
+		return outcomeFailed
+	case outcome.unsupported > 0:
+		return outcomeUnsupported
+	default:
 		return outcomeFailed
 	}
-	p.lastSuccess.Record(databaseKey(target, t.datname, selection), begin)
-	p.publishDatabaseFreshness(ch, target, t.datname, selection)
-	return outcomeScraped
 }
 
 // reportIncompleteDatabase names a database whose connection worked and whose
@@ -895,132 +918,6 @@ func reportIncompleteDatabase(ch chan<- prometheus.Metric, server, datname strin
 	if o.deferred > 0 {
 		ch <- prometheus.MustNewConstMetric(collectorDatabaseErrorDesc, prometheus.GaugeValue, 1,
 			server, datname, o.reason)
-	}
-}
-
-// retainedForControl publishes what the control connection's collectors last
-// did, for a scrape that never opened it.
-//
-// The cluster-wide collectors describe the server and carry no database, and
-// the database-local ones would have run on the control database, so the two
-// are published under the names they were recorded under.
-func (p PostgresCollector) retainedForControl(ch chan<- prometheus.Metric, dsn, controlName string, cluster, local map[string]Collector) {
-	target, _ := targetid.ID(dsn)
-
-	// Cluster-wide collectors describe the server. They are selected
-	// independently of the database lists and recorded with no database.
-	p.publishRetained(ch, cluster, target, "")
-
-	for name := range local {
-		database := controlName
-		if database == "" {
-			// The connection string does not name it and the connection is
-			// not open, so the database this collector last succeeded on is
-			// the only name there is.
-			if recorded, _, ok := p.lastSuccess.Latest(lastsuccess.EngineCollector, lastsuccess.OneCollector, target, name); ok {
-				database = recorded
-			}
-		}
-		// Selection as it stands now, not as it stood when the success was
-		// recorded. A database the configuration no longer selects is not part
-		// of this scrape's answer, and its state is kept for a request that
-		// selects it again.
-		if database == "" || !p.controlSelected(database) {
-			continue
-		}
-		publishRetainedOne(ch, p.lastSuccess, target, database, name)
-	}
-
-	// The database as a whole, resolved the same way and gated the same way,
-	// and only for the selection this request made. A request that selected no
-	// database-local collector asked nothing about database-local freshness,
-	// and one that selected a different set is not answered by another set's
-	// record.
-	selection := selectionOf(local)
-	if selection == "" {
-		return
-	}
-	database := controlName
-	if database == "" {
-		if recorded, _, ok := p.lastSuccess.Latest(lastsuccess.EngineCollector, lastsuccess.WholeSelection, target, selection); ok {
-			database = recorded
-		}
-	}
-	if database != "" && p.controlSelected(database) {
-		p.publishDatabaseFreshness(ch, target, database, selection)
-	}
-}
-
-// databaseKey is what this engine remembers a complete database collection
-// under: the connection, the database, and the selection that completed.
-//
-// The selection is part of the key because a request that asks for some
-// collectors has not shown the rest would have worked. One record per database
-// would let a narrow request answer for a wider one, and a rule written
-// against the whole enabled set leaves an installation that never selects it
-// with no time at all.
-func databaseKey(target, datname, selection string) lastsuccess.Key {
-	return lastsuccess.Key{
-		Engine:    lastsuccess.EngineCollector,
-		About:     lastsuccess.WholeSelection,
-		Target:    target,
-		Database:  datname,
-		Collector: selection,
-	}
-}
-
-// publishDatabaseFreshness publishes when this database was last covered
-// completely, if this process has ever covered it.
-//
-// Published on the paths that collected nothing as well, because a database
-// that is failing now is exactly the one whose last complete collection an
-// operator wants the time of, and a series that disappears then disappears
-// when it matters most.
-func (p PostgresCollector) publishDatabaseFreshness(ch chan<- prometheus.Metric, target, datname, selection string) {
-	if datname == "" || selection == "" {
-		return
-	}
-	if when, ok := p.lastSuccess.At(databaseKey(target, datname, selection)); ok {
-		ch <- prometheus.MustNewConstMetric(collectorDatabaseLastSuccessDesc, prometheus.GaugeValue,
-			float64(when.UnixNano())/1e9, datname, target)
-	}
-}
-
-// publishRetained publishes what these collectors last did on this database,
-// for a path that never reached them.
-//
-// A connection that fails, or work with no permit, runs no collector, and a
-// series that disappears then disappears exactly when an operator wants to
-// know how long this has been going on. Nothing is published for a collector
-// that has never succeeded here, and nothing is recorded: this says what was
-// already known.
-func (p PostgresCollector) publishRetained(ch chan<- prometheus.Metric, collectors map[string]Collector, target, datname string) {
-	publishRetained(ch, p.lastSuccess, collectors, target, datname)
-}
-
-// publishRetained publishes what each collector last did on one connection.
-//
-// A free function because the probe endpoint needs the same thing on its own
-// early returns and is not a PostgresCollector. A path that runs no collector
-// has to say what was already known, or the freshness series goes missing at
-// the moment it is being read to find out how long something has been broken.
-func publishRetained(ch chan<- prometheus.Metric, store *lastsuccess.Store, collectors map[string]Collector, target, datname string) {
-	for name := range collectors {
-		publishRetainedOne(ch, store, target, datname, name)
-	}
-}
-
-// publishRetainedOne publishes what one collector last did on one database.
-func publishRetainedOne(ch chan<- prometheus.Metric, store *lastsuccess.Store, target, datname, name string) {
-	key := lastsuccess.Key{
-		Engine:    lastsuccess.EngineCollector,
-		Target:    target,
-		Database:  datname,
-		Collector: name,
-	}
-	if when, ok := store.At(key); ok {
-		ch <- prometheus.MustNewConstMetric(collectorLastSuccessDesc, prometheus.GaugeValue,
-			float64(when.UnixNano())/1e9, name, datname, target)
 	}
 }
 
@@ -1054,10 +951,10 @@ func (p PostgresCollector) Profile() string {
 }
 
 // selectionOf is the canonical form of the database-local collectors a request
-// selected, which is the context its database-level freshness belongs to.
+// selected, which is the name its profile holds a slot and a schedule under.
 //
-// Empty when nothing database-local was selected, which is the one case with no
-// context to record against: such a request asked about no database.
+// Empty when nothing database-local was selected: such a request asked about
+// no database and needs no schedule.
 func selectionOf(local map[string]Collector) string {
 	if len(local) == 0 {
 		return ""
@@ -1066,7 +963,7 @@ func selectionOf(local map[string]Collector) string {
 	for name := range local {
 		names = append(names, name)
 	}
-	return lastsuccess.Selection(names)
+	return slots.Selection(names)
 }
 
 // deferralReason is the bounded label for work that was not admitted.
@@ -1109,15 +1006,16 @@ func localSelected(sel dbSelection, databaseLocal bool) int {
 // Only failed and deferred are passed in. attempted and scraped are arithmetic
 // on them and on the selected count, so the invariants hold by construction
 // rather than by two call sites agreeing.
-func (p PostgresCollector) reportOutcome(ch chan<- prometheus.Metric, server string, selected, failed, deferred int) {
+func (p PostgresCollector) reportOutcome(ch chan<- prometheus.Metric, server string, selected, failed, deferred, unsupported int) {
 	attempted := selected - deferred
 	gauge := func(d *prometheus.Desc, v int) {
 		ch <- prometheus.MustNewConstMetric(d, prometheus.GaugeValue, float64(v), server)
 	}
 	gauge(collectorAttemptedDesc, attempted)
-	gauge(collectorScrapedDesc, attempted-failed)
+	gauge(collectorScrapedDesc, attempted-failed-unsupported)
 	gauge(collectorFailedDesc, failed)
 	gauge(collectorDeferredDesc, deferred)
+	gauge(collectorUnsupportedDesc, unsupported)
 }
 
 // reportSelection publishes what this engine meant to cover, before it tries.
@@ -1182,7 +1080,7 @@ func (p PostgresCollector) reportControlFailure(ch chan<- prometheus.Metric, ser
 	// not work. On a request that selected no database-local collector all
 	// four are zero, because the connection that failed was not one this
 	// engine was going to collect a database over.
-	p.reportOutcome(ch, server, selected, selected, 0)
+	p.reportOutcome(ch, server, selected, selected, 0, 0)
 }
 
 // reportControlDeferral publishes what is known when there was no connection
@@ -1211,7 +1109,7 @@ func (p PostgresCollector) reportControlDeferral(ch chan<- prometheus.Metric, se
 	// things: one deferred connection, no deferred databases.
 	ch <- prometheus.MustNewConstMetric(collectorDeferredDatabaseDesc, prometheus.GaugeValue, 1,
 		server, datname, reason)
-	p.reportOutcome(ch, server, selected, 0, selected)
+	p.reportOutcome(ch, server, selected, 0, selected, 0)
 }
 
 // controlSelected reports whether the configured database would get
@@ -1241,26 +1139,7 @@ func boolToFloat(b bool) float64 {
 // covered databases against the per-collector series cannot find them
 // disagreeing. A collector that reports no data counts as not having worked,
 // which is what that series has always said about it.
-func execute(ctx context.Context, name string, c Collector, instance *instance, ch chan<- prometheus.Metric, logger log.Logger, datname string, lastSuccess *lastsuccess.Store) (unitOutcome, string) {
-	target, _ := targetid.ID(instance.dsn)
-
-	// When this collector last worked here, which the success below cannot
-	// say: it reports this scrape, and the question is how long a failure has
-	// been going on. Built before the work because a collector that never
-	// starts publishes it too.
-	key := lastsuccess.Key{
-		Engine:    lastsuccess.EngineCollector,
-		Target:    target,
-		Database:  datname,
-		Collector: name,
-	}
-	publishUnitFreshness := func() {
-		if when, ok := lastSuccess.At(key); ok {
-			ch <- prometheus.MustNewConstMetric(collectorLastSuccessDesc, prometheus.GaugeValue,
-				float64(when.UnixNano())/1e9, name, datname, target)
-		}
-	}
-
+func execute(ctx context.Context, name string, c Collector, instance *instance, ch chan<- prometheus.Metric, logger log.Logger, datname string) (unitOutcome, string) {
 	// Read on the connection this database already holds, before any SQL. A
 	// collector whose turn comes after the scrape has ended must not be
 	// reported as a collector that failed: nothing ran, so nothing is known
@@ -1275,13 +1154,34 @@ func execute(ctx context.Context, name string, c Collector, instance *instance, 
 		reason := deferralReason(decision)
 		level.Warn(logger).Log("msg", "Deferred a collector", "name", name, "datname", datname, "reason", reason)
 		ch <- prometheus.MustNewConstMetric(scrapeDeferredDesc, prometheus.GaugeValue, 1, name, datname, reason)
-		publishUnitFreshness()
 		return unitDeferred, reason
 	}
 
 	begin := time.Now()
 	err := c.Update(ctx, instance, ch)
 	duration := time.Since(begin)
+
+	// A collector that cannot run here is neither success nor failure, so it
+	// publishes neither. It still reports how long it took to find that out,
+	// which for a version guard is nothing and for a distribution guard is one
+	// detection query on a cold cache.
+	//
+	// This is checked before the error paths below, because an unsupported
+	// result arrives as an error and must not be counted as one.
+	if reason, ok := unsupportedReason(err); ok {
+		level.Debug(logger).Log("msg", "collector not supported on this server", "name", name, "datname", datname, "reason", reason)
+		ch <- prometheus.MustNewConstMetric(scrapeDurationDesc, prometheus.GaugeValue, duration.Seconds(), name, datname)
+		ch <- prometheus.MustNewConstMetric(scrapeUnsupportedDesc, prometheus.GaugeValue, 1, name, datname, reason)
+		// The returned string is the deferral reason, and this is not a
+		// deferral, so it is empty here as it is on the ran and failed paths.
+		// The reason is already published on its own series with its own
+		// label. Returning it here instead would mean that a caller which
+		// stopped recognising unitUnsupported would put "version" into a
+		// deferral reason label, where it is not one of the three allowed
+		// values, and the closed set would open without anything saying so.
+		return unitUnsupported, ""
+	}
+
 	var success float64
 
 	if err != nil {
@@ -1298,10 +1198,6 @@ func execute(ctx context.Context, name string, c Collector, instance *instance, 
 	ch <- prometheus.MustNewConstMetric(scrapeDurationDesc, prometheus.GaugeValue, duration.Seconds(), name, datname)
 	ch <- prometheus.MustNewConstMetric(scrapeSuccessDesc, prometheus.GaugeValue, success, name, datname)
 
-	if err == nil {
-		lastSuccess.Record(key, begin)
-	}
-	publishUnitFreshness()
 	if err != nil {
 		// A query cancelled while it was in flight is a collector that ran and
 		// did not finish, which is a different thing from one that never

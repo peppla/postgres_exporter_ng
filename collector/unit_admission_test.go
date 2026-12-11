@@ -35,8 +35,6 @@ import (
 
 	"github.com/go-kit/log"
 	"github.com/percona/postgres_exporter/internal/dbselect"
-	"github.com/percona/postgres_exporter/internal/lastsuccess"
-	"github.com/percona/postgres_exporter/internal/targetid"
 	"github.com/prometheus/client_golang/prometheus"
 )
 
@@ -120,7 +118,7 @@ func TestNoCollectorStartsAfterTheScrapeHasEnded(t *testing.T) {
 	var outcome localOutcome
 	series := unitSeries(func(ch chan<- prometheus.Metric) {
 		outcome = runLocalCollectors(expired, local, &instance{dsn: "postgresql://probe@198.51.100.9:5432/app"},
-			ch, log.NewNopLogger(), "app", lastsuccess.New())
+			ch, log.NewNopLogger(), "app")
 	})
 
 	if got := ran.Load(); got != 0 {
@@ -158,7 +156,7 @@ func TestACollectorThatRanAndOneThatDidNotAreReportedApart(t *testing.T) {
 	var outcome localOutcome
 	series := unitSeries(func(ch chan<- prometheus.Metric) {
 		outcome = runLocalCollectors(expiredAfter(t, 1), local, &instance{dsn: "postgresql://probe@198.51.100.9:5432/app"},
-			ch, log.NewNopLogger(), "app", lastsuccess.New())
+			ch, log.NewNopLogger(), "app")
 	})
 
 	// The fixture's own premise. Without exactly one run, this proves nothing
@@ -202,7 +200,7 @@ func TestAQueryFailureAndADeferralBothSurvive(t *testing.T) {
 	var outcome localOutcome
 	series := unitSeries(func(ch chan<- prometheus.Metric) {
 		outcome = runLocalCollectors(expiredAfter(t, 1), local, &instance{dsn: "postgresql://probe@198.51.100.9:5432/app"},
-			ch, log.NewNopLogger(), "app", lastsuccess.New())
+			ch, log.NewNopLogger(), "app")
 	})
 
 	if got := ran.Load(); got != 1 {
@@ -241,46 +239,6 @@ func TestAQueryFailureAndADeferralBothSurvive(t *testing.T) {
 	}
 }
 
-// TestADeferredCollectorKeepsItsLastSuccess is round 138's requirement that the
-// prior matching time survives. A collector that did not run this scrape still
-// has to say when it last did, or an operator cannot tell a collector that has
-// been deferred once from one that has never worked.
-func TestADeferredCollectorKeepsItsLastSuccess(t *testing.T) {
-	store := lastsuccess.New()
-	dsn := "postgresql://probe@198.51.100.9:5432/app"
-	// The identity the code will look the record up under. It is assigned per
-	// DSN inside the process and is not the host and port, so a fixture that
-	// writes the address here records under a key nothing reads.
-	target, _ := targetid.ID(dsn)
-	when := time.Now().Add(-time.Hour).Truncate(time.Second)
-	store.Record(lastsuccess.Key{
-		Engine:    lastsuccess.EngineCollector,
-		Target:    target,
-		Database:  "app",
-		Collector: "stat_fixture_0",
-	}, when)
-
-	var ran atomic.Int32
-	local := localCollectors(1, &ran, nil)
-	expired, cancel := context.WithDeadline(context.Background(), time.Now().Add(-time.Second))
-	t.Cleanup(cancel)
-
-	series := unitSeries(func(ch chan<- prometheus.Metric) {
-		runLocalCollectors(expired, local, &instance{dsn: dsn}, ch, log.NewNopLogger(), "app", store)
-	})
-
-	if ran.Load() != 0 {
-		t.Fatal("the collector ran, so this says nothing about a deferred one")
-	}
-	got, ok := series["stat_fixture_0"]["pg_collector_last_success_timestamp_seconds"]
-	if !ok {
-		t.Fatalf("a deferred collector lost the time it last worked: %v", series["stat_fixture_0"])
-	}
-	if int64(got.value) != when.Unix() {
-		t.Errorf("the retained time is %v, want %v", int64(got.value), when.Unix())
-	}
-}
-
 // publishedByReason groups series by their reason label, for the database-level
 // diagnostic that can carry two of them at once.
 func publishedByReason(emit func(ch chan<- prometheus.Metric)) map[string]MetricResult {
@@ -311,7 +269,7 @@ func (d deferringEngine) Describe(ch chan<- *prometheus.Desc) { d.p.Describe(ch)
 
 func (d deferringEngine) Collect(ch chan<- prometheus.Metric) {
 	runLocalCollectors(d.ctx, d.local, &instance{dsn: "postgresql://probe@198.51.100.9:5432/app"},
-		ch, log.NewNopLogger(), "app", lastsuccess.New())
+		ch, log.NewNopLogger(), "app")
 }
 
 // TestTheDeferralDescriptorIsDeclared is the check that would have caught

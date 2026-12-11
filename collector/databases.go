@@ -29,11 +29,9 @@ package collector
 import (
 	"context"
 	"fmt"
-	"time"
 
 	"github.com/percona/postgres_exporter/config"
 	"github.com/percona/postgres_exporter/internal/dbselect"
-	"github.com/percona/postgres_exporter/internal/lastsuccess"
 	"github.com/percona/postgres_exporter/internal/targetid"
 )
 
@@ -106,26 +104,6 @@ type dbSelection struct {
 	// total it would otherwise report is 1, which looks exactly like a
 	// one-database server.
 	catalogRead bool
-	// inventory is every database the server reported, eligible or not, and
-	// is set only when the read completed. It is what authorises forgetting a
-	// database, and only a complete unfiltered read can.
-	inventory []string
-	// taken is when the catalogue read began, which is the generation of the
-	// inventory. Before the read rather than after it: what it may authorise
-	// forgetting is what was already there when it started looking.
-	taken time.Time
-	// release ends the holds this selection took on the connections it built.
-	// Called when the request is done with them, which is not when one
-	// database's collection finishes: a request can record under a connection
-	// at any point before it ends.
-	release []func()
-}
-
-// done ends every hold this selection took.
-func (s dbSelection) done() {
-	for _, release := range s.release {
-		release()
-	}
 }
 
 // selectDatabases reads the catalog over the control connection and applies
@@ -136,9 +114,8 @@ func (s dbSelection) done() {
 // by marking it, not by dropping it: its connection is what the cluster-wide
 // collectors run on, and §4.0b says cluster-wide collection keeps working when
 // database-local collection for that database does not.
-func selectDatabases(ctx context.Context, inst *instance, exclude, include dbselect.List, store *lastsuccess.Store) (dbSelection, error) {
+func selectDatabases(ctx context.Context, inst *instance, exclude, include dbselect.List) (dbSelection, error) {
 	controlName, _ := config.DatabaseFromDSN(inst.dsn)
-	seed, _ := targetid.ID(inst.dsn)
 
 	// controlTargetFor applies the rule to the configured database. It runs on
 	// every path, including the ones where discovery failed: a database the
@@ -188,8 +165,7 @@ func selectDatabases(ctx context.Context, inst *instance, exclude, include dbsel
 		return sel, err
 	}
 
-	taken := time.Now()
-	names, inventory, catalogControl, err := readCatalog(ctx, inst)
+	names, catalogControl, err := readCatalog(ctx, inst)
 	if err != nil {
 		return alone(err)
 	}
@@ -197,8 +173,7 @@ func selectDatabases(ctx context.Context, inst *instance, exclude, include dbsel
 		controlName = catalogControl
 	}
 
-	sel := dbSelection{ok: true, catalogRead: true, discovered: len(names),
-		inventory: inventory, taken: taken}
+	sel := dbSelection{ok: true, catalogRead: true, discovered: len(names)}
 	if catalogControl != "" {
 		sel.discovered++
 	}
@@ -219,12 +194,7 @@ func selectDatabases(ctx context.Context, inst *instance, exclude, include dbsel
 			sel.ok = false
 			continue
 		}
-		// Registered as built from this connection, which is what lets this
-		// server's catalogue decide its state is gone, and held until this
-		// request is done with it. Registered here because here is where the
-		// connection string is built.
 		id, _ := targetid.ID(dsn)
-		sel.release = append(sel.release, store.Own(seed, id, name))
 		sel.targets = append(sel.targets, dbTarget{datname: name, dsn: dsn, target: id})
 	}
 
@@ -237,10 +207,10 @@ func selectDatabases(ctx context.Context, inst *instance, exclude, include dbsel
 // The server's answer is preferred over the name parsed from the DSN, because
 // a connection string need not carry a database at all: libpq then falls back
 // to the user name, and the catalog knows what that resolved to.
-func readCatalog(ctx context.Context, inst *instance) (names, inventory []string, control string, err error) {
+func readCatalog(ctx context.Context, inst *instance) (names []string, control string, err error) {
 	rows, err := inst.getDB().QueryContext(ctx, catalogQuery)
 	if err != nil {
-		return nil, nil, "", fmt.Errorf("listing databases: %w", err)
+		return nil, "", fmt.Errorf("listing databases: %w", err)
 	}
 	defer rows.Close() // nolint: errcheck
 
@@ -248,11 +218,8 @@ func readCatalog(ctx context.Context, inst *instance) (names, inventory []string
 		var name string
 		var current, eligible bool
 		if err := rows.Scan(&name, &current, &eligible); err != nil {
-			return nil, nil, "", fmt.Errorf("reading databases: %w", err)
+			return nil, "", fmt.Errorf("reading databases: %w", err)
 		}
-		// Every database the server has, templates and unreachable ones
-		// included. This is the half that says what exists.
-		inventory = append(inventory, name)
 		if !eligible {
 			continue
 		}
@@ -263,9 +230,9 @@ func readCatalog(ctx context.Context, inst *instance) (names, inventory []string
 		names = append(names, name)
 	}
 	if err := rows.Err(); err != nil {
-		return nil, nil, "", fmt.Errorf("reading databases: %w", err)
+		return nil, "", fmt.Errorf("reading databases: %w", err)
 	}
-	return names, inventory, control, nil
+	return names, control, nil
 }
 
 // controlTarget returns the target for the configured connection, which is

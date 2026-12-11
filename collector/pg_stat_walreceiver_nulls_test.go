@@ -43,6 +43,13 @@ func walReceiverRow(t *testing.T, slotName, upstreamNode interface{}) map[string
 	if err != nil {
 		t.Fatalf("opening a stub connection: %s", err)
 	}
+
+	// A standard server, stubbed because this collector asks before it
+	// measures. An unseen host so the answer is not served from the cache
+	// another test filled in.
+	mock.ExpectQuery("aurora_version").
+		WillReturnRows(sqlmock.NewRows([]string{"exists"}).AddRow(false))
+
 	defer db.Close()
 
 	mock.ExpectQuery(sanitizeQuery(pgStatWalColumnQuery)).WillReturnRows(
@@ -64,7 +71,7 @@ func walReceiverRow(t *testing.T, slotName, upstreamNode interface{}) map[string
 
 	ch := make(chan prometheus.Metric, 32)
 	c := PGStatWalReceiverCollector{}
-	if err := c.Update(context.Background(), &instance{db: db}, ch); err != nil {
+	if err := c.Update(context.Background(), &instance{db: db, dsn: unseenHost("walreceiver-nulls")}, ch); err != nil {
 		t.Fatalf("the collector failed: %s", err)
 	}
 	close(ch)

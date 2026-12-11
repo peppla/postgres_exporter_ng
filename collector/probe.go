@@ -16,11 +16,10 @@ package collector
 import (
 	"context"
 	"sync"
+	"sync/atomic"
 
 	"github.com/go-kit/log"
 	"github.com/go-kit/log/level"
-	"github.com/percona/postgres_exporter/internal/lastsuccess"
-	"github.com/percona/postgres_exporter/internal/targetid"
 	"github.com/prometheus/client_golang/prometheus"
 	"golang.org/x/sync/semaphore"
 )
@@ -32,15 +31,25 @@ type ProbeCollector struct {
 	instance   *instance
 	connSema   *semaphore.Weighted
 	ctx        context.Context
-	// lastSuccess is when each collector last worked on this connection.
+
+	// reached records that a connection to the probed server was opened. One
+	// of these is built per request, so it answers for the request.
 	//
-	// The probe builds an exporter per request, so anything remembered
-	// between requests has to come from the process. An earlier version
-	// passed nothing, on the reasoning that a target named in a request has
-	// nothing for a record to belong to. A recurring probe target is a
-	// Prometheus target with a stable connection context, which is the same
-	// thing the admission below it now counts, so there is.
-	lastSuccess *lastsuccess.Store
+	// Not a pointer, unlike the collector engine's. This struct is only ever
+	// used through the pointer its constructor returns, so there is no copy
+	// of it for an atomic to be unsafe in.
+	reached atomic.Bool
+}
+
+// ReachedServer says whether this collector opened a connection to the server
+// it was asked to probe.
+//
+// A probe of a server that does not answer is still a successful probe and
+// still reports the target as down, so the response says nothing about this.
+// What it decides is whether the request learned anything worth remembering
+// about the target it named.
+func (pc *ProbeCollector) ReachedServer() bool {
+	return pc.reached.Load()
 }
 
 // NewProbeCollector builds the collector behind the probe endpoint.
@@ -50,7 +59,7 @@ type ProbeCollector struct {
 // from the DSN threw those away, so the probe's own connection had no bound
 // on how long it could spend being established while the rest of the request
 // was budgeted.
-func NewProbeCollector(ctx context.Context, logger log.Logger, excludeDatabases []string, registry *prometheus.Registry, connectionString string, connSema *semaphore.Weighted, lastSuccess *lastsuccess.Store) (*ProbeCollector, error) {
+func NewProbeCollector(ctx context.Context, logger log.Logger, excludeDatabases []string, registry *prometheus.Registry, connectionString string, connSema *semaphore.Weighted) (*ProbeCollector, error) {
 	collectors := make(map[string]Collector)
 	initiatedCollectorsMtx.Lock()
 	defer initiatedCollectorsMtx.Unlock()
@@ -84,13 +93,12 @@ func NewProbeCollector(ctx context.Context, logger log.Logger, excludeDatabases 
 	}
 
 	return &ProbeCollector{
-		registry:    registry,
-		collectors:  collectors,
-		logger:      logger,
-		instance:    instance,
-		connSema:    connSema,
-		ctx:         ctx,
-		lastSuccess: lastSuccess,
+		registry:   registry,
+		collectors: collectors,
+		logger:     logger,
+		instance:   instance,
+		connSema:   connSema,
+		ctx:        ctx,
 	}, nil
 }
 
@@ -98,18 +106,8 @@ func (pc *ProbeCollector) Describe(ch chan<- *prometheus.Desc) {
 }
 
 func (pc *ProbeCollector) Collect(ch chan<- prometheus.Metric) {
-	// Held from here, so a cleanup cannot retire this connection's history
-	// underneath the work that is reading or writing it.
-	target, _ := targetid.ID(pc.instance.dsn)
-	defer pc.lastSuccess.Hold(target)()
-
 	if err := pc.connSema.Acquire(pc.ctx, 1); err != nil {
 		level.Warn(pc.logger).Log("msg", "Failed to acquire semaphore", "err", err)
-		// No collector runs, so each one's last success is what is still
-		// known about it. Returning silently dropped the freshness series at
-		// exactly the moment an operator reads it to find out how long this
-		// has been going on.
-		publishRetained(ch, pc.lastSuccess, pc.collectors, target, "")
 		return
 	}
 	defer pc.connSema.Release(1)
@@ -118,16 +116,18 @@ func (pc *ProbeCollector) Collect(ch chan<- prometheus.Metric) {
 	err := pc.instance.setup(pc.ctx)
 	if err != nil {
 		level.Error(pc.logger).Log("msg", "Error opening connection to database", "err", err)
-		publishRetained(ch, pc.lastSuccess, pc.collectors, target, "")
 		return
 	}
+	// The server answered. A collector that fails after this is an ordinary
+	// failure on a server we reached, which is not the case this records.
+	pc.reached.Store(true)
 	defer pc.instance.Close()
 
 	wg := sync.WaitGroup{}
 	wg.Add(len(pc.collectors))
 	for name, c := range pc.collectors {
 		go func(name string, c Collector) {
-			execute(pc.ctx, name, c, pc.instance, ch, pc.logger, "", pc.lastSuccess)
+			execute(pc.ctx, name, c, pc.instance, ch, pc.logger, "")
 			wg.Done()
 		}(name, c)
 	}

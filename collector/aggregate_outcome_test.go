@@ -24,10 +24,15 @@
 // whose series went missing.
 //
 // Two equations make the counts usable: attempted plus deferred is selected,
-// and covered plus failed is attempted. Every case here checks both, because
-// an exporter that has lost track of its own work is the thing these series
-// exist to show, and a set of counts that can disagree with itself shows
-// nothing.
+// and covered plus failed plus unsupported is attempted. Every case here
+// checks both, because an exporter that has lost track of its own work is the
+// thing these series exist to show, and a set of counts that can disagree with
+// itself shows nothing.
+//
+// The unsupported term arrived on 2026-12-10, when a collector the server
+// cannot run stopped reporting success. It is zero in every case below, which
+// is the point of reading it here: a case that starts producing one without
+// meaning to fails the equation rather than quietly rebalancing it.
 
 package collector
 
@@ -35,6 +40,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"sort"
 	"strconv"
 	"sync"
 	"testing"
@@ -140,13 +146,14 @@ func catalogueOf(current string, others ...string) func(int, sqlmock.Sqlmock) {
 	}
 }
 
-// outcome is the five counts one scrape reported.
+// outcome is the counts one scrape reported.
 type outcome struct {
-	selected  float64
-	attempted float64
-	scraped   float64
-	failed    float64
-	deferred  float64
+	selected    float64
+	attempted   float64
+	scraped     float64
+	failed      float64
+	deferred    float64
+	unsupported float64
 }
 
 // outcomeOf reads the counts and checks that they agree with each other.
@@ -165,24 +172,25 @@ func outcomeOf(t *testing.T, out map[string][]*dto.Metric) outcome {
 		return gaugeValue(t, metrics)
 	}
 	got := outcome{
-		selected:  read("databases_selected"),
-		attempted: read("databases_attempted"),
-		scraped:   read("databases_scraped"),
-		failed:    read("databases_failed"),
-		deferred:  read("databases_deferred"),
+		selected:    read("databases_selected"),
+		attempted:   read("databases_attempted"),
+		scraped:     read("databases_scraped"),
+		failed:      read("databases_failed"),
+		deferred:    read("databases_deferred"),
+		unsupported: read("databases_unsupported"),
 	}
 	if got.attempted+got.deferred != got.selected {
 		t.Errorf("attempted %v plus deferred %v is not selected %v: the exporter has lost track of a database",
 			got.attempted, got.deferred, got.selected)
 	}
-	if got.scraped+got.failed != got.attempted {
-		t.Errorf("covered %v plus failed %v is not attempted %v: the exporter has lost track of a database",
-			got.scraped, got.failed, got.attempted)
+	if got.scraped+got.failed+got.unsupported != got.attempted {
+		t.Errorf("covered %v plus failed %v plus unsupported %v is not attempted %v: the exporter has lost track of a database",
+			got.scraped, got.failed, got.unsupported, got.attempted)
 	}
 	return got
 }
 
-// String is what a failure message prints, because the five numbers are only
+// String is what a failure message prints, because the numbers are only
 // readable together.
 func (o outcome) String() string {
 	n := func(v float64) string { return strconv.FormatFloat(v, 'f', -1, 64) }
@@ -190,7 +198,8 @@ func (o outcome) String() string {
 		", attempted " + n(o.attempted) +
 		", covered " + n(o.scraped) +
 		", failed " + n(o.failed) +
-		", deferred " + n(o.deferred)
+		", deferred " + n(o.deferred) +
+		", unsupported " + n(o.unsupported)
 }
 
 // labelOf returns one label's value, or the empty string when the metric does
@@ -536,5 +545,76 @@ func TestAClusterOnlyScrapeThatCannotConnectCountsNothing(t *testing.T) {
 	if len(out["pg_collector_database_error"]) != 1 {
 		t.Errorf("%d error series for a connection that failed, want 1",
 			len(out["pg_collector_database_error"]))
+	}
+}
+
+// visitRecorder records how many times it was run and against which
+// database.
+type visitRecorder struct {
+	mtx  sync.Mutex
+	runs []string
+}
+
+func (c *visitRecorder) Update(_ context.Context, inst *instance, _ chan<- prometheus.Metric) error {
+	c.mtx.Lock()
+	defer c.mtx.Unlock()
+	name, _ := config.DatabaseFromDSN(inst.dsn)
+	c.runs = append(c.runs, name)
+	return nil
+}
+
+func (c *visitRecorder) seen() []string {
+	c.mtx.Lock()
+	defer c.mtx.Unlock()
+	out := append([]string(nil), c.runs...)
+	sort.Strings(out)
+	return out
+}
+
+// TestAClusterCollectorRunsOnceAcrossTheFanOut is the acceptance item that
+// cluster metrics are collected once per monitored server.
+//
+// Nothing asserted it. The checks nearby say a cluster-only scrape runs no
+// catalogue query and covers no databases, which is about the coverage
+// denominator, and that a database-scoped collector reaches every database.
+// Neither counts how many times a cluster-scoped collector runs while the
+// fan-out is visiting databases, and a collector that ran once per database
+// would publish the server's numbers several times over and pass both.
+func TestAClusterCollectorRunsOnceAcrossTheFanOut(t *testing.T) {
+	stubServer(t, catalogueOf("app", "other", "third"))
+	withScopedCollector(t, "outcome_cluster", scopeCluster)
+	withScopedCollector(t, "outcome_local", scopeDatabase)
+
+	cluster := &visitRecorder{}
+	local := &visitRecorder{}
+	collectEngine(t, engineOn(
+		map[string]Collector{"outcome_cluster": cluster, "outcome_local": local},
+		dbselect.Absent(), dbselect.Absent()))
+
+	if runs := cluster.seen(); len(runs) != 1 {
+		t.Errorf("the cluster collector ran %d times across three databases: %v", len(runs), runs)
+	}
+	// The database-scoped one is the control. Without it a cluster collector
+	// that never ran at all would pass the check above.
+	if runs := local.seen(); len(runs) != 3 {
+		t.Errorf("the database collector ran %d times, want one per database: %v", len(runs), runs)
+	}
+}
+
+// TestAClusterCollectorRunsOnTheConfiguredConnection says which connection it
+// is, since once is only the right number if it is once on the right one.
+func TestAClusterCollectorRunsOnTheConfiguredConnection(t *testing.T) {
+	stubServer(t, catalogueOf("app", "other"))
+	withScopedCollector(t, "outcome_cluster", scopeCluster)
+
+	cluster := &visitRecorder{}
+	e := engineOn(map[string]Collector{"outcome_cluster": cluster},
+		dbselect.Absent(), dbselect.Absent())
+	collectEngine(t, e)
+
+	control, _ := config.DatabaseFromDSN(e.instance.dsn)
+	runs := cluster.seen()
+	if len(runs) != 1 || runs[0] != control {
+		t.Errorf("the cluster collector ran on %v, want once on the configured connection %q", runs, control)
 	}
 }

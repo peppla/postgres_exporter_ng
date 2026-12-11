@@ -20,11 +20,9 @@ import (
 	"github.com/percona/postgres_exporter/collector"
 	"github.com/percona/postgres_exporter/internal/budget"
 	"github.com/percona/postgres_exporter/internal/dbselect"
-	"github.com/percona/postgres_exporter/internal/lastsuccess"
 	"github.com/percona/postgres_exporter/internal/querycache"
 	"github.com/percona/postgres_exporter/internal/rotation"
 	"github.com/percona/postgres_exporter/internal/slots"
-	"github.com/percona/postgres_exporter/internal/targetid"
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/prometheus/client_golang/prometheus/promhttp"
 	"golang.org/x/sync/semaphore"
@@ -71,104 +69,67 @@ var (
 // where the last scrape of this profile got to. The next one costs no further
 // parameter here.
 type Stores struct {
-	// LastSuccess is when each database and collector last worked.
-	LastSuccess *lastsuccess.Store
-	// Rotation is which selected database is offered the first attempt.
+	// Rotation is which selected database is offered the first attempt, for
+	// the work this process is configured with. Both engines write here, and
+	// what removes a schedule is not the same for the two.
+	//
+	// The collector engine keys on the selection a request asked for, so a
+	// request mints them, and profile admission removes them when a selection
+	// stops being scraped. The query engine keys on the configured seeds and
+	// the job names, so there are a fixed few and nothing removes them.
 	Rotation *rotation.Store
+	// ProbeRotation is the same question for the probe endpoint's targets.
+	// Connection admission removes them when a target stops being probed.
+	//
+	// A store of its own because that cleanup must not reach the schedules
+	// above. A probe may name a connection this process is also configured
+	// with. Then one identity carries both claims, and a key built from that
+	// identity no longer says which of the two made it, since either could
+	// have. Where the schedule is kept says it instead.
+	ProbeRotation *rotation.Store
 	// Slots admits the collection profiles and probe connections, which are
 	// the two things no catalogue read can bound because a request mints
 	// them.
 	Slots *slots.Store
-	// live is the check installed on LastSuccess, kept so that a test can
-	// wrap the real one rather than build a copy of it and then prove
-	// something about the copy.
-	live func(target string, act func(reachable bool))
 }
 
 // NewStores builds the state that outlives a request, with no admission limit
 // configured, so nothing is refused and nothing is released.
 func NewStores() Stores {
-	return NewStoresWithLimits(slots.Limits{}, nil)
+	return NewStoresWithLimits(slots.Limits{})
 }
 
 // NewStoresWithLimits builds it with the admission limits set.
 //
-// Releasing a profile's slot drops what that profile alone was keeping, which
-// is its whole-selection records and its schedules. Not the per-collector
-// records: those are about one collector on one database and are read by every
-// profile that includes that collector, so they belong to none of them and are
-// bounded by the collectors and the connections instead. Not the ownership
-// relations either, because another profile may still be collecting that
-// connection.
-// configured is the connections this process is configured with. Their state
-// belongs to the configuration, which does not expire, so a probe of one of
-// them losing its slot must not take it away.
-func NewStoresWithLimits(l slots.Limits, configured []string) Stores {
-	s := Stores{LastSuccess: lastsuccess.New(), Rotation: rotation.New()}
+// Releasing a slot drops the schedules that slot was keeping. A profile is an
+// engine and a selection, and a connection context is one probe target, so
+// what goes is the waiting lists keyed by it. Nothing else is held per profile
+// or per probe connection.
+//
+// A released profile takes the collector engine's schedules out of the
+// configured store, and a released connection takes the probe endpoint's out
+// of the probe store. Neither reaches the other store. So a probe that names a
+// connection this process is configured with holds a slot and the schedules it
+// made itself, and takes both with it, whether what released it was the idle
+// window or no request ever reaching the server under that name.
+func NewStoresWithLimits(l slots.Limits) Stores {
+	s := Stores{Rotation: rotation.New(), ProbeRotation: rotation.New()}
 
-	permanent := make(map[string]struct{}, len(configured))
-	for _, dsn := range configured {
-		id, _ := targetid.ID(dsn)
-		permanent[id] = struct{}{}
-	}
-
-	// Whether a connection is still reachable by something that is not a
-	// relation. A configured connection always is, and a probe connection is
-	// while it holds a slot, which it does for as long as it is being probed.
-	// Neither of those is a relation, so without this a context retiring takes
-	// the history of a connection it merely discovered.
-	//
-	// This one is for the retirement a hold deferred. It runs with no store
-	// lock held, so it may reach the admission, and it does what it decides
-	// while the admission is held still, because a connection admitted
-	// between the answer and the act is one whose fresh state would then be
-	// deleted on the strength of an answer taken before it arrived.
-	s.live = func(id string, act func(bool)) {
-		s.Slots.While(func(holds func(slots.Key) bool) {
-			if _, forever := permanent[id]; forever {
-				act(true)
-				return
-			}
-			act(holds(slots.Key{Kind: slots.Context, Name: id}))
-		})
-	}
-	s.LastSuccess.WatchLive(func(id string, act func(bool)) { s.live(id, act) })
-
-	s.Slots = slots.New(l, func(k slots.Key, stillHeld map[slots.Key]struct{}) {
+	s.Slots = slots.New(l, func(k slots.Key, reason string, _ map[slots.Key]struct{}) {
 		switch k.Kind {
 		case slots.Profile:
 			engine, selection, ok := strings.Cut(k.Name, ":")
 			if !ok || selection == "" {
 				return
 			}
-			records := s.LastSuccess.ForgetProfile(engine, selection)
-			schedules := s.Rotation.ForgetProfile(engine, selection)
-			if records > 0 || schedules > 0 {
-				level.Info(logger).Log("msg", "Released a collection profile that stopped being scraped",
-					"engine", engine, "records", records, "schedules", schedules)
+			if schedules := s.Rotation.ForgetProfile(engine, selection); schedules > 0 {
+				level.Info(logger).Log("msg", "Released a collection profile", "reason", reason,
+					"engine", engine, "schedules", schedules)
 			}
 		case slots.Context:
-			if _, forever := permanent[k.Name]; forever {
-				// A probe of a connection this process is configured with.
-				// The slot goes and the state stays, because the
-				// configuration is what keeps it and that did not expire.
-				return
-			}
-			// The same question, answered from what the admission handed
-			// over rather than by asking it, because this runs under its
-			// lock.
-			live := func(id string) bool {
-				if _, forever := permanent[id]; forever {
-					return true
-				}
-				_, held := stillHeld[slots.Key{Kind: slots.Context, Name: id}]
-				return held
-			}
-			records := s.LastSuccess.ForgetContext(k.Name, live)
-			schedules := s.Rotation.ForgetContext(k.Name)
-			if records > 0 || schedules > 0 {
-				level.Info(logger).Log("msg", "Released a probe connection that stopped being probed",
-					"target", k.Name, "records", records, "schedules", schedules)
+			if schedules := s.ProbeRotation.ForgetContext(k.Name); schedules > 0 {
+				level.Info(logger).Log("msg", "Released a probe connection", "reason", reason,
+					"target", k.Name, "schedules", schedules)
 			}
 		}
 	})
@@ -252,7 +213,7 @@ func Handler(logger log.Logger, dsns []string, connSema *semaphore.Weighted, glo
 			return
 		}
 
-		registry, needs, err := makeRegistry(ctx, dsns, connSema, globalCollectors, f, limits, queryCache,
+		registry, held, err := makeRegistry(ctx, dsns, connSema, globalCollectors, f, limits, queryCache,
 			stores, excludeSelection, includeSelection)
 		if err != nil {
 			// Only a request that named collectors turns a build failure into
@@ -281,7 +242,7 @@ func Handler(logger log.Logger, dsns []string, connSema *semaphore.Weighted, glo
 		// The selection was parsed and the registry built before this, so a
 		// request that was going to be refused for naming an unknown collector
 		// is still refused for that and does not reserve anything.
-		slotsHeld, refused, admitted := stores.Slots.Admit(needs...)
+		slotsHeld, refused, admitted := stores.Slots.Admit(held.needs...)
 		if !admitted {
 			profilesRejected.Inc()
 			level.Warn(logger).Log("msg", "Refused a collection profile", "profile", refused.Name)
@@ -289,9 +250,20 @@ func Handler(logger log.Logger, dsns []string, connSema *semaphore.Weighted, glo
 				http.StatusServiceUnavailable)
 			return
 		}
-		defer slotsHeld()
-		// After the holds are given back, so a profile this request was using
-		// is not released while it is still using it.
+		// The hold goes back with this request's outcome, and a profile no
+		// request ever connected under goes with it.
+		//
+		// A profile this request minted and never connected under describes a
+		// server nobody has spoken to. Leaving it for the idle window means
+		// anyone who can reach this endpoint can fill the store with profiles
+		// against servers that do not exist, and on a build with no limits
+		// configured the window is off and it is never swept at all.
+		//
+		// In a closure, so the outcome is read when the request ends rather
+		// than captured here, where it is always no.
+		defer func() { slotsHeld(held.outcome()) }()
+		// Registered after the release, so it runs before it. A profile this
+		// request is still using is not swept while it is using it.
 		defer stores.Slots.Sweep()
 
 		// Delegate http serving to Prometheus client library, which will call collector.Collect.
@@ -432,6 +404,34 @@ func (f Filters) postgresCollectors() []string {
 	return f.PostgresCollectors
 }
 
+// reservation is what a request has to hold while it runs, and how to ask
+// afterwards whether holding it turned out to be about anything.
+//
+// The two travel together because they answer one question between them. A
+// slot is the exporter's memory of a target, and a request that never reached
+// the server it named has nothing to remember, so what it reserved on the way
+// in goes back on the way out.
+type reservation struct {
+	// needs is every slot the request must be admitted to.
+	needs []slots.Key
+	// reached says whether a connection to the server was opened. Nil when
+	// the request reserves nothing, which is also when needs is empty, and
+	// nil while the collector that will answer is still being built.
+	reached func() bool
+}
+
+// outcome is what the request tells the store when it gives its slots back.
+//
+// Nothing to ask is the same answer as no. A request that stopped before its
+// collector was built opened no connection, and a slot it minted on the way
+// in describes a server nobody has spoken to.
+func (r reservation) outcome() slots.Outcome {
+	if r.reached != nil && r.reached() {
+		return slots.Reached
+	}
+	return slots.Unreached
+}
+
 // makeRegistry creates a new prometheus registry with default and percona exporters.
 //
 // It returns an error only when the namespaced collectors could not be built
@@ -439,12 +439,12 @@ func (f Filters) postgresCollectors() []string {
 // names came from the request. Everything else is logged and the registry is
 // returned with whatever could be built, which is the behaviour a scrape has
 // always had.
-func makeRegistry(ctx context.Context, dsns []string, connSema *semaphore.Weighted, globalCollectors map[string]prometheus.Collector, filters Filters, limits budget.Limits, queryCache *querycache.Cache, stores Stores, excludeSelection, includeSelection dbselect.List) (*prometheus.Registry, []slots.Key, error) {
+func makeRegistry(ctx context.Context, dsns []string, connSema *semaphore.Weighted, globalCollectors map[string]prometheus.Collector, filters Filters, limits budget.Limits, queryCache *querycache.Cache, stores Stores, excludeSelection, includeSelection dbselect.List) (*prometheus.Registry, reservation, error) {
 	registry := prometheus.NewRegistry()
 	// The profiles this request will keep state under. Collected while the
 	// registry is built, which runs no SQL, so the request can be refused
 	// before it touches a server.
-	var needs []slots.Key
+	var held reservation
 
 	// Always, whatever was selected. A refused request serves no metrics of
 	// its own, so the count has to reach a scraper through the requests that
@@ -474,7 +474,6 @@ func makeRegistry(ctx context.Context, dsns []string, connSema *semaphore.Weight
 		// so one it owned would be empty on arrival and discarded on the way
 		// out, which is what cache_seconds was doing.
 		WithQueryCache(queryCache),
-		WithLastSuccess(stores.LastSuccess),
 		WithRotation(stores.Rotation),
 	}
 
@@ -574,7 +573,6 @@ func makeRegistry(ctx context.Context, dsns []string, connSema *semaphore.Weight
 			filters.postgresCollectors(),
 			collector.WithContext(ctx),
 			collector.WithConnectionsSemaphore(connSema, limits.Connections),
-			collector.WithLastSuccess(stores.LastSuccess),
 			collector.WithRotation(stores.Rotation),
 			// Built-in monitoring's own set, resolved at startup. Never
 			// intersected with the legacy engine's, which builds its own from
@@ -584,17 +582,21 @@ func makeRegistry(ctx context.Context, dsns []string, connSema *semaphore.Weight
 		if err != nil {
 			level.Error(logger).Log("msg", "Failed to create PostgresCollector", "err", err.Error())
 			if len(filters.postgresCollectors()) > 0 {
-				return nil, nil, err
+				return nil, reservation{}, err
 			}
 		} else {
 			registry.MustRegister(pe)
 			if profile := pe.Profile(); profile != "" {
-				needs = append(needs, profileKey(lastsuccess.EngineCollector, profile))
+				held.needs = append(held.needs, profileKey(slots.EngineCollector, profile))
+				// The collector engine is the only engine here that reserves
+				// a profile slot, so it is the one that says whether the
+				// reservation was about a server anybody reached.
+				held.reached = pe.ReachedServer
 			}
 		}
 	}
 
-	return registry, needs, nil
+	return registry, held, nil
 }
 
 func (e *Exporter) loadCustomQueries(ctx context.Context, res MetricResolution, version semver.Version, server *Server) {
