@@ -144,7 +144,7 @@ func (c *PGStatWalReceiverCollector) Update(ctx context.Context, instance *insta
 		return err
 	}
 	if aurora {
-		return nil
+		return Unsupported(UnsupportedDistribution)
 	}
 
 	hasFlushedLSNRows, err := db.QueryContext(ctx, pgStatWalColumnQuery)
