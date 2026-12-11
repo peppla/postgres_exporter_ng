@@ -135,9 +135,16 @@ var (
 
 func (c *PGStatWalReceiverCollector) Update(ctx context.Context, instance *instance, ch chan<- prometheus.Metric) error {
 	db := instance.getDB()
-	// Skip Aurora instances (not supported pg_stat_get_wal_receiver)
-	if distribution.IsAurora(ctx, instance.dsn, db) {
-		return nil
+	// Aurora does not have pg_stat_get_wal_receiver. A detection that
+	// failed is not an answer either way, and reporting it as a collector
+	// error is the only honest reading: nothing establishes that this server
+	// cannot run the collector.
+	aurora, err := distribution.IsAurora(ctx, instance.dsn, db)
+	if err != nil {
+		return err
+	}
+	if aurora {
+		return Unsupported(UnsupportedDistribution)
 	}
 
 	hasFlushedLSNRows, err := db.QueryContext(ctx, pgStatWalColumnQuery)

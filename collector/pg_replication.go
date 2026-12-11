@@ -67,9 +67,16 @@ var (
 
 func (c *PGReplicationCollector) Update(ctx context.Context, instance *instance, ch chan<- prometheus.Metric) error {
 	db := instance.getDB()
-	// Skip Aurora instances (not supported pg_last_wal_receive_lsn)
-	if distribution.IsAurora(ctx, instance.dsn, db) {
-		return nil
+	// Aurora does not have pg_last_wal_receive_lsn. A detection that
+	// failed is not an answer either way, and reporting it as a collector
+	// error is the only honest reading: nothing establishes that this server
+	// cannot run the collector.
+	aurora, err := distribution.IsAurora(ctx, instance.dsn, db)
+	if err != nil {
+		return err
+	}
+	if aurora {
+		return Unsupported(UnsupportedDistribution)
 	}
 
 	row := db.QueryRowContext(ctx,
@@ -78,7 +85,7 @@ func (c *PGReplicationCollector) Update(ctx context.Context, instance *instance,
 
 	var lag float64
 	var isReplica int64
-	err := row.Scan(&lag, &isReplica)
+	err = row.Scan(&lag, &isReplica)
 	if err != nil {
 		return err
 	}

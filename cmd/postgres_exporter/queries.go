@@ -288,7 +288,11 @@ func parseUserQueries(content []byte, dist string) (map[string]intermediateMetri
 // TODO: test code for all cu.
 // TODO: the YAML this supports is "non-standard" - we should move away from it.
 func addQueries(ctx context.Context, content []byte, pgVersion semver.Version, server *Server) error {
-	metricMaps, newQueryOverrides, err := parseUserQueries(content, server.distributionOf(ctx))
+	dist, err := server.distributionOf(ctx)
+	if err != nil {
+		return err
+	}
+	metricMaps, newQueryOverrides, err := parseUserQueries(content, dist)
 	if err != nil {
 		return err
 	}
@@ -398,26 +402,6 @@ func eligible(dbs []catalogDatabase) []catalogDatabase {
 		if db.eligible {
 			out = append(out, db)
 		}
-	}
-	return out
-}
-
-// inventory returns every database the server reported, eligible or not.
-//
-// This is what can authorise forgetting a database: a name absent from a
-// complete read of pg_database is a database the server does not have. A name
-// absent from the eligible set may simply have lost CONNECT, and treating the
-// two alike would erase the history of a database that is still there.
-//
-// Nothing calls it yet. The read returns the rows it needs, so the bounded
-// cleanup that will use it does not have to change the query or take a second
-// snapshot of a server that has moved on in between.
-//
-//nolint:unused // the cleanup component this exists for is not written yet
-func inventory(dbs []catalogDatabase) []string {
-	out := make([]string, 0, len(dbs))
-	for _, db := range dbs {
-		out = append(out, db.name)
 	}
 	return out
 }

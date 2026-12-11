@@ -173,8 +173,56 @@ A `collect[]` value in the `postgres` namespace that selects nothing now
 returns 400 with the reason. It used to return 200 with no metrics, which
 Prometheus records as a healthy target that has nothing to report.
 
+## The three last-success timestamps are removed
+
+**Decided by Pep on 2026-12-10.**
+
+| removed | replacement |
+| --- | --- |
+| `pg_collector_last_success_timestamp_seconds` | none |
+| `pg_collector_database_last_success_timestamp_seconds` | none |
+| `pg_exporter_database_last_success_timestamp_seconds` | none |
+
+There is no replacement because there is nothing left to replace. A scrape
+already reports what happened to every database and every collector it
+touched, and when the last success was is a question Prometheus answers from
+the series it already stores. An alert written on one of these becomes an
+alert on the matching success or coverage series.
+
+The retained state that served them went with them, which is most of what this
+exporter remembered between scrapes.
+
+## A collector the server cannot run no longer reports success
+
+Three collectors return before running any SQL, because the server does not
+have what they read: `stat_io` below PostgreSQL 16, and `replication` and
+`stat_wal_receiver` on Aurora. Each returned no error, so each published
+`pg_scrape_collector_success 1` for a collector that has never run. Two of the
+three are on by default, so every Aurora server was reporting it.
+
+| was published | is published now |
+| --- | --- |
+| `pg_scrape_collector_success{collector="stat_io"} 1` on PostgreSQL 15 | `pg_scrape_collector_unsupported{collector="stat_io",reason="version"} 1` |
+| `pg_scrape_collector_success{collector="replication"} 1` on Aurora | `pg_scrape_collector_unsupported{collector="replication",reason="distribution"} 1` |
+| `pg_scrape_collector_success{collector="stat_wal_receiver"} 1` on Aurora | `pg_scrape_collector_unsupported{collector="stat_wal_receiver",reason="distribution"} 1` |
+
+An alert on `pg_scrape_collector_success == 0` is unaffected, since these
+never were zero. A dashboard counting collectors that succeeded loses these
+from its count on the servers that cannot run them, which is the correction.
+
+A database with one of these selected is counted in the new
+`pg_collector_databases_unsupported` rather than in
+`pg_collector_databases_scraped`, so the collector engine's coverage counts
+read `scraped + failed + unsupported == attempted`. A query that computed
+coverage as `scraped / attempted` now reads below 1 on such a server, and
+`databases_unsupported` is what accounts for the difference. A database where
+a collector also failed stays in `databases_failed`.
+
+The custom-query engine is unchanged.
+
 ## Where each of these lands
 
-The metric removals and renames are in the branches that write the collectors.
-The configuration and `collect[]` changes are in separate branches under
-review. Nothing in this file has shipped, because nothing has been released.
+Everything above is merged to `main` except where an entry says otherwise.
+None of it has shipped, because there has been no release, so an operator
+moving to this exporter meets the whole list at once rather than one entry at
+a time.

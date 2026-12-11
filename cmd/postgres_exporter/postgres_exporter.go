@@ -32,7 +32,6 @@ import (
 	"github.com/percona/postgres_exporter/internal/admission"
 	"github.com/percona/postgres_exporter/internal/dbselect"
 	"github.com/percona/postgres_exporter/internal/fanout"
-	"github.com/percona/postgres_exporter/internal/lastsuccess"
 	"github.com/percona/postgres_exporter/internal/querycache"
 	"github.com/percona/postgres_exporter/internal/rotation"
 	"github.com/percona/postgres_exporter/internal/versioncache"
@@ -459,9 +458,6 @@ type Exporter struct {
 	// discards. Nil means no caching at all, which is what every test that
 	// does not pass one gets.
 	queryCache *querycache.Cache
-	// lastSuccess outlives this exporter too, for the same reason: how long a
-	// database has been failing cannot be answered from one scrape.
-	lastSuccess *lastsuccess.Store
 	// rotation outlives this exporter for the same kind of reason: where the
 	// last scrape of this profile started is the one thing a new one cannot
 	// work out for itself. Nil means the sorted order every scrape.
@@ -626,14 +622,6 @@ func WithRotation(store *rotation.Store) ExporterOpt {
 	}
 }
 
-// WithLastSuccess configures the process-owned record of when each database
-// was last collected without error.
-func WithLastSuccess(store *lastsuccess.Store) ExporterOpt {
-	return func(e *Exporter) {
-		e.lastSuccess = store
-	}
-}
-
 // WithUserQueriesPath configures user's queries path.
 func WithUserQueriesPath(p map[MetricResolution]string) ExporterOpt {
 	return func(e *Exporter) {
@@ -782,7 +770,7 @@ func (e *Exporter) setupInternalMetrics() {
 		Help:        "Whether the user queries file was loaded and parsed successfully (1 for error, 0 for success).",
 		ConstLabels: e.constantLabels,
 	}, []string{"filename", "hashsum"})
-	e.coverage = newCoverageMetrics(e.constantLabels, e.lastSuccess, e.collectorName)
+	e.coverage = newCoverageMetrics(e.constantLabels, e.collectorName)
 }
 
 // Describe implements prometheus.Collector.
@@ -888,9 +876,6 @@ func (e *Exporter) scrape(ch chan<- prometheus.Metric) {
 		// Counted from zero, because every database here comes from a
 		// catalogue read. Starting from the seed count adds each seed twice.
 		d := discovery{ok: true}
-		// Released when this request is finished with the connections it
-		// discovered, after the last thing that can record under one of them.
-		defer d.done()
 		errorsCount, connectionErrorsCount, deferredCount := e.discoverAndCollect(ch, &d)
 		e.finishScrape(d, errorsCount, connectionErrorsCount, deferredCount)
 		return
@@ -1180,13 +1165,6 @@ func (e *Exporter) scrapeTargets(ch chan<- prometheus.Metric, targets []scrapeTa
 				return
 			}
 			defer permit.Release()
-
-			// Held for as long as this database is being collected. A
-			// catalogue read that started before this work can finish during
-			// it, and its list is then older than whatever this is in the
-			// middle of doing. A database being collected right now is not one
-			// to decide is gone.
-			defer e.lastSuccess.Hold(target.identity)()
 
 			if e.onTargetCollected != nil {
 				e.onTargetCollected(target.dsn)

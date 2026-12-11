@@ -192,11 +192,11 @@ state:
 | `probe_connections` | none | distinct `/probe` targets whose history and schedule are kept | restart |
 | `idle` | none | how long a profile or probe connection keeps its place without being asked for | restart |
 
-**There is no default.** With the section left out, nothing is refused and
-nothing is released, and the state behind profiles and probe connections grows
-for as long as the process runs. The three values are an operational decision
-that has not been made, and leaving them out is how this exporter behaves
-until it is.
+None of the three has a default. With the section left out, nothing is refused
+and nothing is released, and the state behind profiles and probe connections
+grows for as long as the process runs. The three values are an operational
+decision that has not been made, and leaving them out is how this exporter
+behaves until it is.
 
 A name that has a place keeps it until it goes quiet for longer than `idle`. A
 name arriving when every place is taken is refused before any SQL runs, with
@@ -205,6 +205,20 @@ name arriving when every place is taken is refused before any SQL runs, with
 served, because a profile with no place has no schedule either, and a selection
 that does not fit the scrape budget would then be offered the same first
 database on every request.
+
+A request that reaches no server takes its place back on the way out, so these
+numbers bound targets something has actually connected to. A probe of an
+address with no server on it still answers 200 and still reports the target
+down, which is what a probe endpoint is for, but nothing is kept about it. A
+connection that never opened is handled differently from a collector that
+failed. A collector failing on a server the exporter reached is an ordinary
+failure, and that scrape keeps its place so the next one carries on round the
+database list rather than starting it again.
+
+A place goes back when the last request holding it leaves and nothing has ever
+connected under it. Two scrapes that fail on one new target at the same moment
+leave nothing between them. A server that answered an hour ago and cannot be
+reached now keeps its place, and what releases that is `idle`.
 
 What this guarantees is that a profile already being scraped cannot lose its
 history to any volume of new ones. Nothing another requester does takes a place
@@ -215,12 +229,13 @@ the window loses its place between its own requests, every time, and then
 competes for admission like a newcomer, so `idle` belongs above the longest
 interval anything scrapes this exporter at.
 
-Writing a limit without `idle` is refused at startup. Nothing would ever
+Writing a capacity without `idle` is refused at startup. Nothing would ever
 release a place, so the first names to arrive would hold theirs for the life of
 the process and every later one would be refused for as long as it ran. Writing
 `idle` on its own is allowed: it releases what has gone quiet without refusing
-anything. Writing any of the three as zero is refused, because read as a limit
-a zero means no limit, which is the opposite of what writing one looks like.
+anything. Writing any of the three as zero is refused. An omitted capacity
+means no limit and an omitted `idle` means nothing is released, so a zero
+written out would say one thing and mean the other.
 
 ### monitoring
 
