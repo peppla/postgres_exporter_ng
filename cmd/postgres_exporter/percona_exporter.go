@@ -70,17 +70,21 @@ var (
 // parameter here.
 type Stores struct {
 	// Rotation is which selected database is offered the first attempt, for
-	// the connections this process is configured with.
+	// the work this process is configured with.
 	Rotation *rotation.Store
-	// ProbeRotation is the same question for the probe endpoint's targets,
-	// kept apart because the two are kept alive by different things.
+	// ProbeRotation is the same question for the probe endpoint's targets.
 	//
-	// The configuration keeps its schedules for as long as the process runs.
-	// A probe target's schedules are kept by the probe being asked for, and go
-	// when it stops. A probe may name a connection this process is also
-	// configured with, and then one identity carries both claims: a key built
-	// from that identity no longer says which of the two made it, because
-	// either could have. Two stores say it by where the schedule is.
+	// A store of its own, so that each one is cleaned up by the admission that
+	// bounds what fills it. A collection profile that stops being scraped
+	// takes its schedules out of Rotation, and a probe connection that stops
+	// being probed takes its schedules out of this one. Neither reaches the
+	// other store.
+	//
+	// Two stores rather than a rule over one, because a probe may name a
+	// connection this process is also configured with. Then one identity
+	// carries both claims, and a key built from that identity no longer says
+	// which of the two made it, since either could have. Where the schedule is
+	// kept says it instead.
 	ProbeRotation *rotation.Store
 	// Slots admits the collection profiles and probe connections, which are
 	// the two things no catalogue read can bound because a request mints
@@ -101,10 +105,10 @@ func NewStores() Stores {
 // what goes is the waiting lists keyed by it. Nothing else is held per profile
 // or per probe connection.
 //
-// A released connection reaches the probe store and nothing else. What the
-// configuration asks for is kept by the configuration, which no probe can end,
-// so a probe that names a connection this process is configured with holds a
-// slot and the schedules it made itself.
+// A released profile reaches the configured store and a released connection
+// reaches the probe store, and neither reaches the other. So a probe that
+// names a connection this process is configured with holds a slot and the
+// schedules it made itself, and takes both when it goes quiet.
 func NewStoresWithLimits(l slots.Limits) Stores {
 	s := Stores{Rotation: rotation.New(), ProbeRotation: rotation.New()}
 
