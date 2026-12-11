@@ -76,6 +76,12 @@ var (
 		[]string{"collector", "datname"},
 		nil,
 	)
+	scrapeUnsupportedDesc = prometheus.NewDesc(
+		prometheus.BuildFQName(namespace, "scrape", "collector_unsupported"),
+		"1 for each selected collector this server cannot run, labelled with why: version for a PostgreSQL older than the feature the collector reads, distribution for a distribution that does not have it. Nothing is wrong with the server, so this is not a failure and carries no scrape_collector_success beside it, and the collector it names publishes no measurement series either, because there is no measurement. Other selected collectors still publish theirs for the same database. A database with one of these is counted in databases_unsupported rather than databases_scraped: the selection asked for something this server cannot provide, so the database is not covered. datname is empty for a cluster-wide collector, which reports its own status here and does not enter the database counts. Reasons are a closed set.",
+		[]string{"collector", "datname", "reason"},
+		nil,
+	)
 	scrapeDeferredDesc = prometheus.NewDesc(
 		prometheus.BuildFQName(namespace, "scrape", "collector_deferred"),
 		"1 for each collector this scrape did not start on this database, labelled with why: scrape_deadline for a turn that came after the scrape ran out of time, scrape_cancelled for a scrape that was cancelled. No SQL ran, so this is not a collector that failed and carries no scrape_collector_success beside it. The connection was already open and already held its permit, so no_connection_permit is not among the reasons here. datname is empty for a cluster-wide collector.",
@@ -124,11 +130,15 @@ var (
 		nil,
 	)
 	// What the database-local work came to. attempted and scraped are derived
-	// from the other three rather than counted beside them, so the two
-	// invariants cannot drift: attempted plus deferred is selected, and
-	// scraped plus failed is attempted. An exporter that has lost track of its
-	// own work is what these series exist to show, so they must not be able to
-	// disagree with each other.
+	// from the ones counted beside them rather than counted themselves, so the
+	// two invariants cannot drift: attempted plus deferred is selected, and
+	// scraped plus failed plus unsupported is attempted. An exporter that has
+	// lost track of its own work is what these series exist to show, so they
+	// must not be able to disagree with each other.
+	//
+	// The query engine has the same two equations without the unsupported
+	// term, because its custom queries carry no version or distribution
+	// guards and so can never be unsupported. Its counts are its own.
 	collectorAttemptedDesc = prometheus.NewDesc(
 		prometheus.BuildFQName(namespace, "collector", "databases_attempted"),
 		"Selected databases this scrape started database-local work on. Selected minus deferred.",
@@ -137,13 +147,19 @@ var (
 	)
 	collectorScrapedDesc = prometheus.NewDesc(
 		prometheus.BuildFQName(namespace, "collector", "databases_scraped"),
-		"Databases where every selected database-local collector ran without error. All of them, not the ones a scheduling decision happened to start, so a database whose collection was partly left out is not counted here. Not a claim that each collector read everything there was to read.",
+		"Databases where every selected database-local collector ran without error. All of them, not the ones a scheduling decision happened to start, so a database whose collection was partly left out is not counted here. Not a claim that each collector read everything there was to read. A database where a selected collector cannot run on this server at all is in databases_unsupported instead, because one of the collectors asked for could not run and so the database is not fully covered.",
 		[]string{"server"},
 		nil,
 	)
 	collectorFailedDesc = prometheus.NewDesc(
 		prometheus.BuildFQName(namespace, "collector", "databases_failed"),
 		"Databases this scrape started database-local work on and did not finish, because the connection failed, a collector failed, or the scrape ran out of room before every selected collector had its turn. Why it did not finish is in database_error. A database where nothing at all started is counted in databases_deferred instead, which is a different thing: an attempt that did not finish says work was done here, and a deferral says none was.",
+		[]string{"server"},
+		nil,
+	)
+	collectorUnsupportedDesc = prometheus.NewDesc(
+		prometheus.BuildFQName(namespace, "collector", "databases_unsupported"),
+		"Databases this scrape started database-local work on and did not cover, because a selected collector cannot run on this server: its PostgreSQL version or its distribution does not have what the collector reads. Nothing is wrong with these databases and they are never counted in databases_failed. Which collector and why is in scrape_collector_unsupported. A database where a collector also failed is counted in databases_failed instead, so a fault is not hidden behind an absent feature. Cluster-wide collectors report their own unsupported status and are not counted here, because this counts databases.",
 		[]string{"server"},
 		nil,
 	)
@@ -546,7 +562,7 @@ func (p PostgresCollector) Collect(ch chan<- prometheus.Metric) {
 		// path where such a request had no permit and omitted on the path
 		// where it worked, which is the same configuration reporting two
 		// different shapes.
-		p.reportOutcome(ch, inst.name, 0, 0, 0)
+		p.reportOutcome(ch, inst.name, 0, 0, 0, 0)
 		return
 	}
 
@@ -600,13 +616,13 @@ func (p PostgresCollector) Collect(ch chan<- prometheus.Metric) {
 		rotated = append(rotated, pending[i])
 	}
 
-	failed, deferred := p.collectDatabases(ch, rotated, local, inst.name, selection)
+	failed, deferred, unsupported := p.collectDatabases(ch, rotated, local, inst.name, selection)
 
 	// After the fan-out, because it is the only point where the numbers are
 	// known. Published even when they are zero, so that a scrape which
 	// deferred nothing says so rather than leaving a reader to wonder whether
 	// the series is missing or the exporter kept up.
-	p.reportOutcome(ch, inst.name, selected, failed, deferred)
+	p.reportOutcome(ch, inst.name, selected, failed, deferred, unsupported)
 }
 
 // rotationKey is the schedule this request's database-local work belongs to.
@@ -631,17 +647,19 @@ func (p PostgresCollector) rotationKey(dsn, selection string) rotation.Key {
 // Split out of Collect so this can be tested, which it could not be while it
 // sat behind a control connection a test has no way to open. The query engine's
 // scrapeTargets was split out of its scrape for the same reason.
-func (p PostgresCollector) collectDatabases(ch chan<- prometheus.Metric, pending []dbTarget, local map[string]Collector, server, selection string) (failed, deferred int) {
-	var deferredCount, failedCount atomic.Int32
+func (p PostgresCollector) collectDatabases(ch chan<- prometheus.Metric, pending []dbTarget, local map[string]Collector, server, selection string) (failed, deferred, unsupported int) {
+	var deferredCount, failedCount, unsupportedCount atomic.Int32
 	fanout.Run(len(pending), p.dbWorkers, func(i int) {
 		switch p.collectDatabase(ch, pending[i], local, server) {
 		case outcomeDeferred:
 			deferredCount.Add(1)
 		case outcomeFailed:
 			failedCount.Add(1)
+		case outcomeUnsupported:
+			unsupportedCount.Add(1)
 		}
 	})
-	return int(failedCount.Load()), int(deferredCount.Load())
+	return int(failedCount.Load()), int(deferredCount.Load()), int(unsupportedCount.Load())
 }
 
 // unitOutcome is what one collector's turn came to on one database.
@@ -661,13 +679,17 @@ const (
 	// unitDeferred: the collector never started, because the scrape had ended
 	// before its turn came.
 	unitDeferred
+	// unitUnsupported: the collector cannot run on this server, because of its
+	// version or its distribution. Nothing ran and nothing is wrong.
+	unitUnsupported
 )
 
 // localOutcome is what a database's database-local collectors came to together.
 type localOutcome struct {
-	ran      int
-	failed   int
-	deferred int
+	ran         int
+	failed      int
+	deferred    int
+	unsupported int
 	// reason names why the deferred collectors did not start, and is empty
 	// when none were deferred. One context ends one way and stays ended that
 	// way, so every collector deferred on one database shares this.
@@ -682,7 +704,7 @@ type localOutcome struct {
 // goroutine count. That is the fan-out across databases, which is bounded by
 // the connection limit.
 func runLocalCollectors(ctx context.Context, local map[string]Collector, inst *instance, ch chan<- prometheus.Metric, logger log.Logger, datname string) localOutcome {
-	var ran, failed, deferred atomic.Int32
+	var ran, failed, deferred, unsupported atomic.Int32
 	var mu sync.Mutex
 	reason := ""
 
@@ -697,6 +719,8 @@ func runLocalCollectors(ctx context.Context, local map[string]Collector, inst *i
 				ran.Add(1)
 			case unitFailed:
 				failed.Add(1)
+			case unitUnsupported:
+				unsupported.Add(1)
 			default:
 				deferred.Add(1)
 				mu.Lock()
@@ -708,10 +732,11 @@ func runLocalCollectors(ctx context.Context, local map[string]Collector, inst *i
 	wg.Wait()
 
 	return localOutcome{
-		ran:      int(ran.Load()),
-		failed:   int(failed.Load()),
-		deferred: int(deferred.Load()),
-		reason:   reason,
+		ran:         int(ran.Load()),
+		failed:      int(failed.Load()),
+		deferred:    int(deferred.Load()),
+		unsupported: int(unsupported.Load()),
+		reason:      reason,
 	}
 }
 
@@ -730,6 +755,11 @@ const (
 	// outcomeDeferred: work never started, so nothing is known to be wrong
 	// with this database.
 	outcomeDeferred
+	// outcomeUnsupported: work was attempted and a selected database-local
+	// collector cannot run on this server. Nothing is wrong, and the database
+	// is not covered, because the selection asked for something the server
+	// cannot provide.
+	outcomeUnsupported
 )
 
 // collectDatabase opens one database and runs the database-local collectors
@@ -788,11 +818,43 @@ func (p PostgresCollector) collectDatabase(ch chan<- prometheus.Metric, t dbTarg
 	// that never starts, both leave the database uncovered rather than letting
 	// the ones that did run speak for it.
 	outcome := runLocalCollectors(p.ctx, local, dbInst, ch, p.logger, t.datname)
-	if outcome.ran != len(local) {
-		reportIncompleteDatabase(ch, server, t.datname, outcome)
+	if outcome.ran == len(local) {
+		return outcomeScraped
+	}
+
+	reportIncompleteDatabase(ch, server, t.datname, outcome)
+	return databaseResult(outcome)
+}
+
+// databaseResult is which category an attempted database lands in, given what
+// its collectors came to.
+//
+// Only reached when something did not run, so outcomeScraped is not among the
+// answers. The categories are exclusive, because a database is counted once.
+//
+// A real fault outranks an absent feature. A database where a collector failed
+// is failed, whatever else is true of it, so a fault is never hidden behind a
+// server that lacks something.
+//
+// With nothing failed, an unsupported collector decides it, including when
+// another collector was deferred. The deferral keeps its own series and its
+// reason, so it stays visible; what changes is which category the database
+// lands in, and unsupported is the more specific statement. A deferral says
+// the exporter ran out of room and might cover this next time. Unsupported
+// says this selection will never cover this server.
+//
+// A database whose collectors were only deferred stays failed, which is the
+// rule that was already here: the connection worked and the work did not
+// finish. Changing that is a separate contract question.
+func databaseResult(outcome localOutcome) databaseOutcome {
+	switch {
+	case outcome.failed > 0:
+		return outcomeFailed
+	case outcome.unsupported > 0:
+		return outcomeUnsupported
+	default:
 		return outcomeFailed
 	}
-	return outcomeScraped
 }
 
 // reportIncompleteDatabase names a database whose connection worked and whose
@@ -903,15 +965,16 @@ func localSelected(sel dbSelection, databaseLocal bool) int {
 // Only failed and deferred are passed in. attempted and scraped are arithmetic
 // on them and on the selected count, so the invariants hold by construction
 // rather than by two call sites agreeing.
-func (p PostgresCollector) reportOutcome(ch chan<- prometheus.Metric, server string, selected, failed, deferred int) {
+func (p PostgresCollector) reportOutcome(ch chan<- prometheus.Metric, server string, selected, failed, deferred, unsupported int) {
 	attempted := selected - deferred
 	gauge := func(d *prometheus.Desc, v int) {
 		ch <- prometheus.MustNewConstMetric(d, prometheus.GaugeValue, float64(v), server)
 	}
 	gauge(collectorAttemptedDesc, attempted)
-	gauge(collectorScrapedDesc, attempted-failed)
+	gauge(collectorScrapedDesc, attempted-failed-unsupported)
 	gauge(collectorFailedDesc, failed)
 	gauge(collectorDeferredDesc, deferred)
+	gauge(collectorUnsupportedDesc, unsupported)
 }
 
 // reportSelection publishes what this engine meant to cover, before it tries.
@@ -976,7 +1039,7 @@ func (p PostgresCollector) reportControlFailure(ch chan<- prometheus.Metric, ser
 	// not work. On a request that selected no database-local collector all
 	// four are zero, because the connection that failed was not one this
 	// engine was going to collect a database over.
-	p.reportOutcome(ch, server, selected, selected, 0)
+	p.reportOutcome(ch, server, selected, selected, 0, 0)
 }
 
 // reportControlDeferral publishes what is known when there was no connection
@@ -1005,7 +1068,7 @@ func (p PostgresCollector) reportControlDeferral(ch chan<- prometheus.Metric, se
 	// things: one deferred connection, no deferred databases.
 	ch <- prometheus.MustNewConstMetric(collectorDeferredDatabaseDesc, prometheus.GaugeValue, 1,
 		server, datname, reason)
-	p.reportOutcome(ch, server, selected, 0, selected)
+	p.reportOutcome(ch, server, selected, 0, selected, 0)
 }
 
 // controlSelected reports whether the configured database would get
@@ -1056,6 +1119,28 @@ func execute(ctx context.Context, name string, c Collector, instance *instance, 
 	begin := time.Now()
 	err := c.Update(ctx, instance, ch)
 	duration := time.Since(begin)
+
+	// A collector that cannot run here is neither success nor failure, so it
+	// publishes neither. It still reports how long it took to find that out,
+	// which for a version guard is nothing and for a distribution guard is one
+	// detection query on a cold cache.
+	//
+	// This is checked before the error paths below, because an unsupported
+	// result arrives as an error and must not be counted as one.
+	if reason, ok := unsupportedReason(err); ok {
+		level.Debug(logger).Log("msg", "collector not supported on this server", "name", name, "datname", datname, "reason", reason)
+		ch <- prometheus.MustNewConstMetric(scrapeDurationDesc, prometheus.GaugeValue, duration.Seconds(), name, datname)
+		ch <- prometheus.MustNewConstMetric(scrapeUnsupportedDesc, prometheus.GaugeValue, 1, name, datname, reason)
+		// The returned string is the deferral reason, and this is not a
+		// deferral, so it is empty here as it is on the ran and failed paths.
+		// The reason is already published on its own series with its own
+		// label. Returning it here instead would mean that a caller which
+		// stopped recognising unitUnsupported would put "version" into a
+		// deferral reason label, where it is not one of the three allowed
+		// values, and the closed set would open without anything saying so.
+		return unitUnsupported, ""
+	}
+
 	var success float64
 
 	if err != nil {

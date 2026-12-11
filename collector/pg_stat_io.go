@@ -184,7 +184,7 @@ var (
 func (c *PGStatIOCollector) Update(ctx context.Context, instance *instance, ch chan<- prometheus.Metric) error {
 	// pg_stat_io was introduced in PostgreSQL 16
 	if instance.version.LT(semver.Version{Major: 16}) {
-		return nil
+		return Unsupported(UnsupportedVersion)
 	}
 
 	db := instance.getDB()

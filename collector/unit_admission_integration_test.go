@@ -581,3 +581,113 @@ func TestCollectOffersADifferentDatabaseFirstEachScrape(t *testing.T) {
 		seen[name] = true
 	}
 }
+
+// TestAnUnsupportedCollectorLeavesItsDatabaseUncovered is the database-scoped
+// half of Pep's decision, through the real path against a server.
+//
+// The connection works and the other collector runs, so the database was
+// attempted. One selected collector cannot run here, so the database is not
+// covered, and it is not failed either, because nothing is wrong with it.
+func TestAnUnsupportedCollectorLeavesItsDatabaseUncovered(t *testing.T) {
+	dsn := liveDSN(t)
+	for _, name := range []string{"stat_fixture_live", "stat_fixture_unsupported"} {
+		collectorScopes[name] = scopeDatabase
+		t.Cleanup(func() { delete(collectorScopes, name) })
+	}
+
+	var ran atomic.Int32
+	local := map[string]Collector{
+		"stat_fixture_live":        queryingCollector{ran: &ran},
+		"stat_fixture_unsupported": fixedCollector{err: Unsupported(UnsupportedVersion)},
+	}
+	target := dbTarget{datname: "postgres", dsn: dsn}
+
+	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+	t.Cleanup(cancel)
+	p := PostgresCollector{
+		Collectors: local,
+		logger:     log.NewNopLogger(),
+		ctx:        ctx,
+		connSema:   semaphore.NewWeighted(2),
+		dbWorkers:  2,
+		instance:   &instance{dsn: dsn, name: "live"},
+	}
+
+	var outcome databaseOutcome
+	published := publishedByFamilyAndReason(func(ch chan<- prometheus.Metric) {
+		outcome = p.collectDatabase(ch, target, local, "live")
+	})
+
+	if outcome != outcomeUnsupported {
+		t.Errorf("the database came to %v, want unsupported", outcome)
+	}
+	if ran.Load() != 1 {
+		t.Errorf("the supported collector ran %d times, want 1", ran.Load())
+	}
+	if _, found := published["pg_scrape_collector_unsupported/postgres/"+UnsupportedVersion]; !found {
+		t.Errorf("nothing named the unsupported collector: %v", published)
+	}
+	if up := published["pg_collector_database_up/postgres/"]; up.value != 1 {
+		t.Errorf("database_up is %v, want 1: the connection worked", up.value)
+	}
+	if _, found := published["pg_collector_database_error/postgres/"+dbselect.ReasonScrape]; found {
+		t.Error("a database with nothing wrong reported a collector failure")
+	}
+}
+
+// TestAClusterCollectorThatCannotRunDoesNotTouchDatabaseCoverage is round
+// 336's case. stat_io is cluster-scoped, so on PostgreSQL 15 it reports its
+// own status and has no database to leave uncovered.
+func TestAClusterCollectorThatCannotRunDoesNotTouchDatabaseCoverage(t *testing.T) {
+	dsn := liveDSN(t)
+	collectorScopes["stat_fixture_cluster"] = scopeCluster
+	collectorScopes["stat_fixture_live"] = scopeDatabase
+	t.Cleanup(func() {
+		delete(collectorScopes, "stat_fixture_cluster")
+		delete(collectorScopes, "stat_fixture_live")
+	})
+
+	var ran atomic.Int32
+	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+	t.Cleanup(cancel)
+	p := PostgresCollector{
+		Collectors: map[string]Collector{
+			"stat_fixture_cluster": fixedCollector{err: Unsupported(UnsupportedVersion)},
+			"stat_fixture_live":    queryingCollector{ran: &ran},
+		},
+		logger:    log.NewNopLogger(),
+		ctx:       ctx,
+		connSema:  semaphore.NewWeighted(4),
+		dbWorkers: 2,
+		instance:  &instance{dsn: dsn, name: "live"},
+	}
+
+	published := publishedByFamilyAndReason(func(ch chan<- prometheus.Metric) {
+		p.Collect(ch)
+	})
+
+	// Its own status, with no database on it.
+	got, found := published["pg_scrape_collector_unsupported//"+UnsupportedVersion]
+	if !found {
+		t.Fatalf("the cluster collector did not report that it cannot run: %v", published)
+	}
+	if got.labels["datname"] != "" {
+		t.Errorf("datname is %q, want empty for a cluster collector", got.labels["datname"])
+	}
+
+	// And no effect on the database counts. The series has to be there to
+	// read: an absent gauge reads as the zero value, so a check for zero
+	// alone would pass whether the count is right or the metric is missing.
+	count, found := published["pg_collector_databases_unsupported//"]
+	if !found {
+		t.Fatalf("databases_unsupported was not published at all: %v", published)
+	}
+	if count.value != 0 {
+		t.Errorf("databases_unsupported is %v, want 0: a cluster collector has no database to leave uncovered", count.value)
+	}
+	scraped := published["pg_collector_databases_scraped//"].value
+	attempted := published["pg_collector_databases_attempted//"].value
+	if scraped != attempted || attempted == 0 {
+		t.Errorf("scraped %v of %v attempted, want every attempted database covered", scraped, attempted)
+	}
+}
