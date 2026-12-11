@@ -23,7 +23,6 @@ import (
 	"github.com/percona/postgres_exporter/internal/querycache"
 	"github.com/percona/postgres_exporter/internal/rotation"
 	"github.com/percona/postgres_exporter/internal/slots"
-	"github.com/percona/postgres_exporter/internal/targetid"
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/prometheus/client_golang/prometheus/promhttp"
 	"golang.org/x/sync/semaphore"
@@ -70,8 +69,19 @@ var (
 // where the last scrape of this profile got to. The next one costs no further
 // parameter here.
 type Stores struct {
-	// Rotation is which selected database is offered the first attempt.
+	// Rotation is which selected database is offered the first attempt, for
+	// the connections this process is configured with.
 	Rotation *rotation.Store
+	// ProbeRotation is the same question for the probe endpoint's targets,
+	// kept apart because the two are kept alive by different things.
+	//
+	// The configuration keeps its schedules for as long as the process runs.
+	// A probe target's schedules are kept by the probe being asked for, and go
+	// when it stops. A probe may name a connection this process is also
+	// configured with, and then one identity carries both claims: a key built
+	// from that identity no longer says which of the two made it, because
+	// either could have. Two stores say it by where the schedule is.
+	ProbeRotation *rotation.Store
 	// Slots admits the collection profiles and probe connections, which are
 	// the two things no catalogue read can bound because a request mints
 	// them.
@@ -81,31 +91,22 @@ type Stores struct {
 // NewStores builds the state that outlives a request, with no admission limit
 // configured, so nothing is refused and nothing is released.
 func NewStores() Stores {
-	return NewStoresWithLimits(slots.Limits{}, nil)
+	return NewStoresWithLimits(slots.Limits{})
 }
 
-// NewStoresWithLimits builds it with the admission limits set, and with the
-// connections this process is configured with.
+// NewStoresWithLimits builds it with the admission limits set.
 //
-// Releasing a slot drops the schedules that name alone was keeping. A profile
-// is an engine and a selection, and a connection context is one connection, so
+// Releasing a slot drops the schedules that slot was keeping. A profile is an
+// engine and a selection, and a connection context is one probe target, so
 // what goes is the waiting lists keyed by it. Nothing else is held per profile
 // or per probe connection.
 //
-// configured is every connection string the exporter was started with. A probe
-// may name one of them, and then the probe and the configuration are two
-// claims on one identity. The probe's claim expires and the configuration's
-// does not, so what the probe holds is a slot and nothing else.
-func NewStoresWithLimits(l slots.Limits, configured []string) Stores {
-	s := Stores{Rotation: rotation.New()}
-
-	// The identities the configuration keeps alive. A probe of one of them
-	// may expire; the configuration behind it does not.
-	permanent := make(map[string]struct{}, len(configured))
-	for _, dsn := range configured {
-		id, _ := targetid.ID(dsn)
-		permanent[id] = struct{}{}
-	}
+// A released connection reaches the probe store and nothing else. What the
+// configuration asks for is kept by the configuration, which no probe can end,
+// so a probe that names a connection this process is configured with holds a
+// slot and the schedules it made itself.
+func NewStoresWithLimits(l slots.Limits) Stores {
+	s := Stores{Rotation: rotation.New(), ProbeRotation: rotation.New()}
 
 	s.Slots = slots.New(l, func(k slots.Key, _ map[slots.Key]struct{}) {
 		switch k.Kind {
@@ -119,13 +120,7 @@ func NewStoresWithLimits(l slots.Limits, configured []string) Stores {
 					"engine", engine, "schedules", schedules)
 			}
 		case slots.Context:
-			if _, forever := permanent[k.Name]; forever {
-				// A probe of a connection this process is configured with.
-				// The slot goes and the schedules stay, because the
-				// configuration is what keeps them and that did not expire.
-				return
-			}
-			if schedules := s.Rotation.ForgetContext(k.Name); schedules > 0 {
+			if schedules := s.ProbeRotation.ForgetContext(k.Name); schedules > 0 {
 				level.Info(logger).Log("msg", "Released a probe connection that stopped being probed",
 					"target", k.Name, "schedules", schedules)
 			}

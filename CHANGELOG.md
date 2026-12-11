@@ -6,9 +6,12 @@
   schedule keys, so one probe identity matching one seed reached every
   query-engine schedule the process had and removed the lot, and the next
   scrape started its database rotation again from the head of the cycle. The
-  probe's slot still goes back when it goes quiet, so the capacity
-  `state.probe_connections` sets is unaffected. Only reachable where `state.idle`
-  is set, since nothing is released without it.
+  probe endpoint now keeps its schedules in a store of its own, which is also
+  what retires them, so a probe target that stops being probed takes its own
+  schedules and reaches nothing the configuration is keeping. The probe's slot
+  still goes back when it goes quiet, so the capacity `state.probe_connections`
+  sets is unaffected. Only reachable where `state.idle` is set, since nothing is
+  released without it.
 * [CHANGE] A collector the scrape never started on a database it did reach is
   reported as a deferral rather than as a collector that failed. It publishes
   `pg_scrape_collector_deferred` with `reason="scrape_deadline"` or
