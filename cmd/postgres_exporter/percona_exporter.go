@@ -99,13 +99,8 @@ func NewStores() Stores {
 func NewStoresWithLimits(l slots.Limits, configured []string) Stores {
 	s := Stores{Rotation: rotation.New()}
 
-	// The identities the configuration keeps alive, which no release may take
-	// a schedule away from.
-	//
-	// The query engine names every configured seed in one schedule key, so
-	// without this one probe identity matching one seed matched every
-	// query-engine key this process has and took the lot: which seed goes
-	// first, and the database list behind each of them.
+	// The identities the configuration keeps alive. A probe of one of them
+	// may expire; the configuration behind it does not.
 	permanent := make(map[string]struct{}, len(configured))
 	for _, dsn := range configured {
 		id, _ := targetid.ID(dsn)

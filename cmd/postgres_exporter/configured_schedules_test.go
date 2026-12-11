@@ -18,6 +18,8 @@
 package main
 
 import (
+	"sort"
+	"strings"
 	"testing"
 	"time"
 
@@ -40,9 +42,11 @@ func storesAtAFixedTime(t *testing.T, configured []string, idle time.Duration) (
 // seedSchedules puts in what the query engine keeps for a set of configured
 // seeds: which seed goes first, and the database list behind each of them.
 //
-// The key shapes are the ones scheduleTarget and rotateTargets build. Every
-// seed identity is named in every key, joined by commas, which is why one
-// probe identity matching one seed used to reach all of them.
+// The key shapes are the ones scheduleTarget and rotateTargets build, sorted
+// and comma-joined as scheduleTarget sorts and joins them. Every seed identity
+// is named in every key, which is why one probe identity matching one seed
+// used to reach all of them. Matching does not depend on the order, so the
+// sort is here to keep the shape honest rather than to make the case pass.
 func seedSchedules(t *testing.T, stores Stores, seeds []string) {
 	t.Helper()
 	ids := make([]string, 0, len(seeds))
@@ -50,10 +54,10 @@ func seedSchedules(t *testing.T, stores Stores, seeds []string) {
 		id, _ := targetid.ID(dsn)
 		ids = append(ids, id)
 	}
-	all := ids[0]
-	for _, id := range ids[1:] {
-		all += "," + id
-	}
+	sorted := make([]string, len(ids))
+	copy(sorted, ids)
+	sort.Strings(sorted)
+	all := strings.Join(sorted, ",")
 	stores.Rotation.Next(rotation.Key{Engine: "query", Target: all, Profile: "exporter seeds"}, ids)
 	for _, id := range ids {
 		stores.Rotation.Next(rotation.Key{Engine: "query", Target: all + " " + id, Profile: "exporter"},
