@@ -56,13 +56,12 @@ state:
 	}
 }
 
-// TestNoStateSectionLeavesEverythingUnset is the behaviour this exporter has
-// until the three values are chosen.
+// TestNoStateSectionTakesTheDefaults covers the file that says nothing.
 //
-// Unset is not a default. There is nothing to fall back to, and zero is what
-// the admission reads as no limit, so nothing is refused and nothing is
-// released.
-func TestNoStateSectionLeavesEverythingUnset(t *testing.T) {
+// The three numbers are written out here rather than read from
+// slots.Defaults, because what this case is for is the approved values. A
+// change to them should fail this test and be made on purpose.
+func TestNoStateSectionTakesTheDefaults(t *testing.T) {
 	for _, body := range []string{
 		"auth_modules: {}\n",
 		"limits:\n  connections: 5\n",
@@ -72,11 +71,55 @@ func TestNoStateSectionLeavesEverythingUnset(t *testing.T) {
 			t.Fatalf("loading %q: %s", body, err)
 		}
 		got := state.Slots()
-		if got.Profiles != 0 || got.Contexts != 0 || got.Idle != 0 {
-			t.Errorf("a file with no state section gave %+v, want everything unset", got)
+		if got.Profiles != 64 {
+			t.Errorf("%q gave %d profiles, want the default of 64", body, got.Profiles)
+		}
+		if got.Contexts != 256 {
+			t.Errorf("%q gave %d probe connections, want the default of 256", body, got.Contexts)
+		}
+		if got.Idle != 24*time.Hour {
+			t.Errorf("%q gave an idle window of %s, want the default of 24h", body, got.Idle)
 		}
 		if err := got.Validate(); err != nil {
-			t.Errorf("an unset section was rejected: %s", err)
+			t.Errorf("the defaults were rejected: %s", err)
+		}
+	}
+}
+
+// TestOneValueWrittenLeavesTheOthersAtTheirDefaults is what writing one
+// number looks like it should do.
+//
+// Each case also has to validate. A capacity on its own used to be refused,
+// because without an idle window nothing is ever released and the first names
+// to arrive hold their slots for the life of the process. The window is a
+// default now, so there is one, and the refusal would be wrong.
+func TestOneValueWrittenLeavesTheOthersAtTheirDefaults(t *testing.T) {
+	for _, c := range []struct {
+		body     string
+		profiles int
+		contexts int
+		idle     time.Duration
+	}{
+		{body: "state:\n  profiles: 7\n", profiles: 7, contexts: 256, idle: 24 * time.Hour},
+		{body: "state:\n  probe_connections: 11\n", profiles: 64, contexts: 11, idle: 24 * time.Hour},
+		{body: "state:\n  idle: 90m\n", profiles: 64, contexts: 256, idle: 90 * time.Minute},
+	} {
+		state, err := loadState(t, c.body)
+		if err != nil {
+			t.Fatalf("loading %q: %s", c.body, err)
+		}
+		got := state.Slots()
+		if err := got.Validate(); err != nil {
+			t.Errorf("%q was rejected: %s", c.body, err)
+		}
+		if got.Profiles != c.profiles {
+			t.Errorf("%q gave %d profiles, want %d", c.body, got.Profiles, c.profiles)
+		}
+		if got.Contexts != c.contexts {
+			t.Errorf("%q gave %d probe connections, want %d", c.body, got.Contexts, c.contexts)
+		}
+		if got.Idle != c.idle {
+			t.Errorf("%q gave an idle window of %s, want %s", c.body, got.Idle, c.idle)
 		}
 	}
 }

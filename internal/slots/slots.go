@@ -134,12 +134,38 @@ type Key struct {
 // without being asked for.
 //
 // Zero means no limit is configured, and then nothing is refused and nothing
-// is released. The three values are operational settings rather than
-// engineering constants, so this package picks none of them.
+// is released. A process takes the three from Defaults unless its
+// configuration file says otherwise, so zero is what a caller building this
+// by hand gets rather than what the exporter runs with.
 type Limits struct {
 	Profiles int
 	Contexts int
 	Idle     time.Duration
+}
+
+// Defaults are the three values the exporter runs with when nothing says
+// otherwise, approved on 2026-12-11.
+//
+// They bound the two things nothing else bounds without refusing anything a
+// known deployment asks for. A PMM-managed process takes one profile slot and
+// no probe connections. The window is above any scrape interval PMM can be
+// set to, and a job slower than the window does not break, it loses its
+// schedule between its own requests and starts its database list again.
+//
+// What they cost is small. Measured through the real handlers, 64 profiles
+// and 256 probe connections hold 1.35 MB of schedules over 100 databases and
+// 12.42 MB over a thousand.
+//
+// Numbers rather than no limit, because a collection profile and a probe
+// target are minted by whoever can reach the endpoint, and without a limit
+// the state behind them grows for as long as the process runs. An operator
+// whose deployment needs more writes more in the state section.
+func Defaults() Limits {
+	return Limits{
+		Profiles: 64,
+		Contexts: 256,
+		Idle:     24 * time.Hour,
+	}
 }
 
 // Validate checks the values and the relationship between them.

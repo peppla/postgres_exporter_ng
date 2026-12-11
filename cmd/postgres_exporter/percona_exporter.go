@@ -95,6 +95,10 @@ type Stores struct {
 
 // NewStores builds the state that outlives a request, with no admission limit
 // configured, so nothing is refused and nothing is released.
+//
+// For callers that are not about admission. The exporter itself goes through
+// resolveState, which takes the defaults when the configuration file says
+// nothing, so this shape is not what a running process has.
 func NewStores() Stores {
 	return NewStoresWithLimits(slots.Limits{})
 }

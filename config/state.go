@@ -39,10 +39,11 @@
 // between its own requests, every time, and then competes for admission like a
 // newcomer.
 //
-// Every key is optional. With the whole section left out nothing is refused
-// and nothing is released, which is what this exporter does today. The three
-// values are an operational decision that has not been made, and leaving them
-// out is how it behaves until it is.
+// Every key is optional, and an omitted key takes the default: 64 profiles,
+// 256 probe connections and a window of 24 hours. A file with no state section
+// at all, and a process with no configuration file at all, run with those
+// three. What an operator writes here replaces the default for that key and
+// leaves the other two alone.
 
 package config
 
@@ -57,8 +58,8 @@ import (
 // State is the state section of the configuration file.
 //
 // Every field is a pointer so that an omitted key and an explicit zero stay
-// distinguishable. An omitted capacity imposes no admission limit. An explicit
-// zero is rejected. With a plain int the two would arrive the same way and the
+// distinguishable. An omitted key takes the default. An explicit zero is
+// rejected. With a plain int the two would arrive the same way and the
 // rejection could not be written.
 type State struct {
 	Profiles         *int            `yaml:"profiles"`
@@ -68,14 +69,15 @@ type State struct {
 
 // Slots is what the file said, as the admission reads it.
 //
-// There is nothing to overlay onto. Unlike the budget, these have no approved
-// defaults, so an omitted key stays zero and the admission reads zero as no
-// limit configured.
+// Overlaid onto the approved defaults, a key at a time, the same way the
+// budget is. An operator who writes one number gets that number and the
+// defaults for the other two, which is what writing one number looks like it
+// should do.
 //
 // It does not validate. The caller validates once, by the same rule the
 // admission itself is written against.
 func (s State) Slots() slots.Limits {
-	var out slots.Limits
+	out := slots.Defaults()
 	if s.Profiles != nil {
 		out.Profiles = *s.Profiles
 	}
@@ -91,33 +93,40 @@ func (s State) Slots() slots.Limits {
 // Validate rejects what only this form can see.
 //
 // An explicit zero is rejected. The admission reads zero as no limit for a
-// capacity and as no release for the idle timeout, which is what an omitted
-// key means, so a zero written out would say one thing and mean the other. By
-// the time the admission sees it the two are the same value, which is why the
-// rejection belongs here, where the pointers still separate them.
+// capacity and as no release for the idle timeout, so a zero written here
+// would turn off the thing the key is for while looking like a setting of it.
+// An operator whose deployment needs more room writes a larger number. By the
+// time the admission sees it a zero and an omitted key are the same value,
+// which is why the rejection belongs here, where the pointers still separate
+// them.
 //
 // Everything else about these values is checked by the admission's own rule,
 // so the file and the code that reads it cannot disagree.
 func (s State) Validate() error {
+	defaults := slots.Defaults()
 	for _, named := range []struct {
-		key   string
-		value *int
+		key string
+		// shipped is what leaving the key out would give, which is what the
+		// message has to name for the operator to know what to do instead.
+		shipped int
+		value   *int
 	}{
-		{"profiles", s.Profiles},
-		{"probe_connections", s.ProbeConnections},
+		{"profiles", defaults.Profiles, s.Profiles},
+		{"probe_connections", defaults.Contexts, s.ProbeConnections},
 	} {
 		if named.value != nil && *named.value == 0 {
-			return fmt.Errorf("state.%s is 0: write a number of at least 1, or leave the key out to impose no limit", named.key)
+			return fmt.Errorf("state.%s is 0: write a number of at least 1, or leave the key out to take the default of %d",
+				named.key, named.shipped)
 		}
 	}
 	if s.Idle != nil && time.Duration(*s.Idle) == 0 {
-		return fmt.Errorf("state.idle is 0: write a duration, or leave the key out to release nothing")
+		return fmt.Errorf("state.idle is 0: write a duration, or leave the key out to take the default of %s", defaults.Idle)
 	}
 	return s.Slots().Validate()
 }
 
 // stateKeyPaths are the keys where writing nothing after the name would
-// silently mean something other than what it looks like.
+// silently take the default.
 func stateKeyPaths() [][]string {
 	return [][]string{
 		{"state"},

@@ -188,15 +188,25 @@ state:
 
 | key | default | what it bounds | takes effect |
 | --- | --- | --- | --- |
-| `profiles` | none | distinct `collect[]` selections whose per-database history is kept | restart |
-| `probe_connections` | none | distinct `/probe` targets whose history and schedule are kept | restart |
-| `idle` | none | how long a profile or probe connection keeps its place without being asked for | restart |
+| `profiles` | 64 | distinct `collect[]` selections whose per-database history is kept | restart |
+| `probe_connections` | 256 | distinct `/probe` targets whose history and schedule are kept | restart |
+| `idle` | 24h | how long a profile or probe connection keeps its place without being asked for | restart |
 
-None of the three has a default. With the section left out, nothing is refused
-and nothing is released, and the state behind profiles and probe connections
-grows for as long as the process runs. The three values are an operational
-decision that has not been made, and leaving them out is how this exporter
-behaves until it is.
+The block above is what an exporter with no `state` section runs with, and so
+is an exporter with no configuration file at all. What is written here replaces
+the default for that key and leaves the other two alone, so setting one number
+is a complete thing to write.
+
+The numbers are high enough that ordinary use does not meet them. A
+PMM-managed exporter takes one profile and no probe connections. They are
+there because a collection profile and a probe target are minted by whoever
+can reach the endpoint, and without a limit the state behind them grows for as
+long as the process runs.
+
+A deployment that needs more room writes more. More than 64 distinct
+`collect[]` selections scraped at once, or more than 256 distinct connection
+strings probed within one window, and the ones past the capacity are answered
+503.
 
 A name that has a place keeps it until it goes quiet for longer than `idle`. A
 name arriving when every place is taken is refused before any SQL runs, with
@@ -229,13 +239,10 @@ the window loses its place between its own requests, every time, and then
 competes for admission like a newcomer, so `idle` belongs above the longest
 interval anything scrapes this exporter at.
 
-Writing a capacity without `idle` is refused at startup. Nothing would ever
-release a place, so the first names to arrive would hold theirs for the life of
-the process and every later one would be refused for as long as it ran. Writing
-`idle` on its own is allowed: it releases what has gone quiet without refusing
-anything. Writing any of the three as zero is refused. An omitted capacity
-means no limit and an omitted `idle` means nothing is released, so a zero
-written out would say one thing and mean the other.
+Writing any of the three as zero is refused. The admission reads zero as no
+limit at all for a capacity and as releasing nothing for the window, so a zero
+written out would turn the key off while looking like a setting of it. A
+deployment that wants more room writes a larger number.
 
 ### monitoring
 

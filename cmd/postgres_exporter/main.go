@@ -29,7 +29,6 @@ import (
 	"github.com/percona/postgres_exporter/config"
 	"github.com/percona/postgres_exporter/internal/pgclamp"
 	"github.com/percona/postgres_exporter/internal/querycache"
-	"github.com/percona/postgres_exporter/internal/slots"
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/prometheus/client_golang/prometheus/collectors"
 	vc "github.com/prometheus/client_golang/prometheus/collectors/version"
@@ -226,12 +225,12 @@ func main() {
 		level.Error(logger).Log("msg", "Invalid state limits", "err", err.Error())
 		os.Exit(1)
 	}
-	if state == (slots.Limits{}) {
-		level.Info(logger).Log("msg", "No state limits configured, so no collection profile or probe connection is refused and none is released")
-	} else {
-		level.Info(logger).Log("msg", "State limits", "profiles", state.Profiles,
-			"probe_connections", state.Contexts, "idle", state.Idle)
-	}
+	// Logged every time rather than only when the file says something. These
+	// are defaults now, so the values a process runs with are the ones nobody
+	// wrote, and a refusal nobody can connect to a configuration file is
+	// exactly the one worth having in the log at startup.
+	level.Info(logger).Log("msg", "State limits", "profiles", state.Profiles,
+		"probe_connections", state.Contexts, "idle", state.Idle)
 
 	stores := NewStoresWithLimits(state)
 	http.Handle(*metricsPath, Handler(logger, dsns, connSema, globalCollectors, limits, collectionGate, queryCache, stores,
