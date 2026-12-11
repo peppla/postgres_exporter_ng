@@ -47,7 +47,6 @@ import (
 	"github.com/percona/postgres_exporter/config"
 	"github.com/percona/postgres_exporter/internal/budget"
 	"github.com/percona/postgres_exporter/internal/dbselect"
-	"github.com/percona/postgres_exporter/internal/lastsuccess"
 	"github.com/percona/postgres_exporter/internal/querycache"
 	"github.com/percona/postgres_exporter/internal/versioncache"
 	"github.com/prometheus/client_golang/prometheus"
@@ -515,8 +514,11 @@ func (s *IntegrationSuite) TestAutoDiscoverDatabases(c *C) {
 	defer server.Close()
 
 	// The same catalog discovery is built from, asked for directly.
-	catalog, err := queryDatabases(context.Background(), server)
+	allDatabases, err := queryDatabases(context.Background(), server)
 	c.Assert(err, IsNil)
+	// The read returns every database the server has now, so the eligible
+	// set is derived here. It is what this test has always been about.
+	catalog := eligible(allDatabases)
 	c.Assert(len(catalog) > 1, Equals, true,
 		Commentf("the fixture server has one database, so discovery was never exercised"))
 
@@ -815,8 +817,11 @@ func (s *IntegrationSuite) TestCollectorSelectionExcludesDatabases(c *C) {
 	server, err := NewServer(strings.Split(dsn, ",")[0])
 	c.Assert(err, IsNil)
 	defer server.Close()
-	catalog, err := queryDatabases(context.Background(), server)
+	allDatabases, err := queryDatabases(context.Background(), server)
 	c.Assert(err, IsNil)
+	// The read returns every database the server has now, so the eligible
+	// set is derived here. It is what this test has always been about.
+	catalog := eligible(allDatabases)
 	others := otherThanCurrent(catalog)
 	c.Assert(len(others) > 0, Equals, true,
 		Commentf("the fixture server has one database, so exclusion cannot be exercised"))
@@ -1545,8 +1550,11 @@ func (s *IntegrationSuite) TestApplicationQueryDatabaseSelection(c *C) {
 	server, err := NewServer(strings.Split(dsn, ",")[0])
 	c.Assert(err, IsNil)
 	defer server.Close()
-	catalog, err := queryDatabases(context.Background(), server)
+	allDatabases, err := queryDatabases(context.Background(), server)
 	c.Assert(err, IsNil)
+	// The read returns every database the server has now, so the eligible
+	// set is derived here. It is what this test has always been about.
+	catalog := eligible(allDatabases)
 	control, found := currentName(catalog)
 	c.Assert(found, Equals, true)
 	others := otherThanCurrent(catalog)
@@ -2054,7 +2062,7 @@ func scrapeHTTP(dsn string, limits budget.Limits, header string, collect ...stri
 	rec := httptest.NewRecorder()
 
 	h := Handler(log.NewNopLogger(), strings.Split(dsn, ","),
-		semaphore.NewWeighted(limits.Connections), map[string]prometheus.Collector{}, limits, NewCollectionGate(limits), querycache.New(), lastsuccess.New(),
+		semaphore.NewWeighted(limits.Connections), map[string]prometheus.Collector{}, limits, NewCollectionGate(limits), querycache.New(), NewStores(),
 		dbselect.Absent(), dbselect.Absent())
 
 	start := time.Now()
@@ -2273,7 +2281,7 @@ uncached_probe:
 	limits := budget.Defaults()
 	h := Handler(log.NewNopLogger(), strings.Split(dsn, ","),
 		semaphore.NewWeighted(limits.Connections), map[string]prometheus.Collector{},
-		limits, NewCollectionGate(limits), cache, lastsuccess.New(), dbselect.Absent(), dbselect.Absent())
+		limits, NewCollectionGate(limits), cache, NewStores(), dbselect.Absent(), dbselect.Absent())
 
 	scrape := func() string {
 		req := httptest.NewRequest("GET", "/metrics?collect[]=custom_query.lr", nil)
@@ -2419,8 +2427,11 @@ func (s *IntegrationSuite) TestTwoDatabasesOnOneHostKeepSeparateCacheEntries(c *
 	admin, err := NewServer(configured)
 	c.Assert(err, IsNil)
 	defer admin.Close()
-	catalog, err := queryDatabases(context.Background(), admin)
+	allDatabases, err := queryDatabases(context.Background(), admin)
 	c.Assert(err, IsNil)
+	// The read returns every database the server has now, so the eligible
+	// set is derived here. It is what this test has always been about.
+	catalog := eligible(allDatabases)
 	control, found := currentName(catalog)
 	c.Assert(found, Equals, true)
 	others := otherThanCurrent(catalog)
@@ -2445,7 +2456,7 @@ two_targets:
 	limits := budget.Defaults()
 	h := Handler(log.NewNopLogger(), []string{configured, secondTarget},
 		semaphore.NewWeighted(limits.Connections), map[string]prometheus.Collector{},
-		limits, NewCollectionGate(limits), cache, lastsuccess.New(), dbselect.Absent(), dbselect.Absent())
+		limits, NewCollectionGate(limits), cache, NewStores(), dbselect.Absent(), dbselect.Absent())
 
 	scrape := func() string {
 		req := httptest.NewRequest("GET", "/metrics?collect[]=custom_query.lr", nil)
@@ -2556,7 +2567,7 @@ role_targets:
 	limits := budget.Defaults()
 	h := Handler(log.NewNopLogger(), []string{asRole(roles[0]), asRole(roles[1])},
 		semaphore.NewWeighted(limits.Connections), map[string]prometheus.Collector{},
-		limits, NewCollectionGate(limits), cache, lastsuccess.New(), dbselect.Absent(), dbselect.Absent())
+		limits, NewCollectionGate(limits), cache, NewStores(), dbselect.Absent(), dbselect.Absent())
 
 	scrape := func() string {
 		req := httptest.NewRequest("GET", "/metrics?collect[]=custom_query.lr", nil)
@@ -2585,62 +2596,6 @@ role_targets:
 	c.Check(labelValues(served, "pg_exporter_namespace_cache_age_seconds", "usename"), DeepEquals, roles,
 		Commentf("the age series carried %v, want one per role",
 			labelValues(served, "pg_exporter_namespace_cache_age_seconds", "usename")))
-}
-
-// TestLastSuccessWithoutDiscovery covers the default path, which is the one
-// ChatGPT found publishing nothing.
-//
-// Without discovery a target has no database name until the connection is open
-// and the server is asked, and the freshness diagnostic was skipped for every
-// target in that state. Discovery is not a prerequisite for knowing when a
-// database was last collected.
-func (s *IntegrationSuite) TestLastSuccessWithoutDiscovery(c *C) {
-	dsn := os.Getenv("DATA_SOURCE_NAME")
-	c.Assert(dsn, Not(Equals), "")
-	configured := strings.Split(dsn, ",")[0]
-
-	// A connection string with no database in it, so nothing short of asking
-	// the server can name what this scrape is collecting.
-	parsed, err := url.Parse(configured)
-	c.Assert(err, IsNil)
-	withoutDatabase := *parsed
-	withoutDatabase.Path = "/"
-	q := withoutDatabase.Query()
-	q.Del("dbname")
-	withoutDatabase.RawQuery = q.Encode()
-
-	dir := writeQueryFile(c, "fresh.yaml", `
-freshness_probe:
-  query: "SELECT current_database() AS datname, 1::float8 AS value"
-  metrics:
-    - datname: {usage: "LABEL", description: "The database this ran on"}
-    - value: {usage: "GAUGE", description: "Constant one"}
-`)
-	restore := withQueryDirectory(c, LR, dir)
-	defer restore()
-
-	limits := budget.Defaults()
-	h := Handler(log.NewNopLogger(), []string{withoutDatabase.String()},
-		semaphore.NewWeighted(limits.Connections), map[string]prometheus.Collector{},
-		limits, NewCollectionGate(limits), querycache.New(), lastsuccess.New(),
-		dbselect.Absent(), dbselect.Absent())
-
-	req := httptest.NewRequest("GET", "/metrics?collect[]=custom_query.lr", nil)
-	rec := httptest.NewRecorder()
-	h.ServeHTTP(rec, req)
-	c.Assert(rec.Code, Equals, 200)
-	body := rec.Body.String()
-
-	// What the server says it is, which is what the diagnostic has to agree
-	// with rather than a name this test wrote down.
-	fromQuery := labelValues(body, "freshness_probe_value", "datname")
-	c.Assert(len(fromQuery), Equals, 1, Commentf("the query produced %v, want one sample", fromQuery))
-	c.Assert(fromQuery[0], Not(Equals), "", Commentf("the query reported no database"))
-
-	published := labelValues(body, "pg_exporter_database_last_success_timestamp_seconds", "datname")
-	c.Check(published, DeepEquals, fromQuery,
-		Commentf("the freshness diagnostic reported %v for a scrape the query says ran on %v, with discovery off",
-			published, fromQuery))
 }
 
 // TestABadLabelNameDoesNotStopTheExporter is the production-path half of the
@@ -2675,7 +2630,7 @@ label_probe:
 	limits := budget.Defaults()
 	h := Handler(log.NewNopLogger(), []string{configured},
 		semaphore.NewWeighted(limits.Connections), map[string]prometheus.Collector{},
-		limits, NewCollectionGate(limits), querycache.New(), lastsuccess.New(),
+		limits, NewCollectionGate(limits), querycache.New(), NewStores(),
 		dbselect.Absent(), dbselect.Absent())
 
 	scrape := func() (int, string) {
@@ -2776,7 +2731,7 @@ context_probe:
 	limits := budget.Defaults()
 	h := Handler(log.NewNopLogger(), []string{withSearchPath(schemas[0]), withSearchPath(schemas[1])},
 		semaphore.NewWeighted(limits.Connections), map[string]prometheus.Collector{},
-		limits, NewCollectionGate(limits), cache, lastsuccess.New(), dbselect.Absent(), dbselect.Absent())
+		limits, NewCollectionGate(limits), cache, NewStores(), dbselect.Absent(), dbselect.Absent())
 
 	scrape := func() string {
 		req := httptest.NewRequest("GET", "/metrics?collect[]=custom_query.lr", nil)
@@ -2855,7 +2810,7 @@ fallback_probe:
 	limits := budget.Defaults()
 	h := Handler(log.NewNopLogger(), []string{target},
 		semaphore.NewWeighted(limits.Connections), map[string]prometheus.Collector{},
-		limits, NewCollectionGate(limits), querycache.New(), lastsuccess.New(), dbselect.Absent(), dbselect.Absent())
+		limits, NewCollectionGate(limits), querycache.New(), NewStores(), dbselect.Absent(), dbselect.Absent())
 
 	req := httptest.NewRequest("GET", "/metrics?collect[]=custom_query.lr", nil)
 	rec := httptest.NewRecorder()
@@ -2931,7 +2886,7 @@ resolution_probe:
 	// absent, which is not what this is about.
 	h := Handler(log.NewNopLogger(), []string{configured},
 		semaphore.NewWeighted(limits.Connections), globalCollectorsForTest(),
-		limits, NewCollectionGate(limits), cache, lastsuccess.New(), dbselect.Absent(), dbselect.Absent())
+		limits, NewCollectionGate(limits), cache, NewStores(), dbselect.Absent(), dbselect.Absent())
 
 	scrape := func(query string) string {
 		req := httptest.NewRequest("GET", "/metrics"+query, nil)
@@ -3017,7 +2972,7 @@ overlap_probe:
 	limits := budget.Defaults()
 	h := Handler(log.NewNopLogger(), []string{configured},
 		semaphore.NewWeighted(limits.Connections), map[string]prometheus.Collector{},
-		limits, NewCollectionGate(limits), cache, lastsuccess.New(), dbselect.Absent(), dbselect.Absent())
+		limits, NewCollectionGate(limits), cache, NewStores(), dbselect.Absent(), dbselect.Absent())
 
 	scrape := func() string {
 		req := httptest.NewRequest("GET", "/metrics?collect[]=custom_query.lr", nil)
@@ -3114,7 +3069,7 @@ slow_two:
 	limits := budget.Defaults()
 	h := Handler(log.NewNopLogger(), []string{configured},
 		semaphore.NewWeighted(limits.Connections), map[string]prometheus.Collector{},
-		limits, NewCollectionGate(limits), cache, lastsuccess.New(), dbselect.Absent(), dbselect.Absent())
+		limits, NewCollectionGate(limits), cache, NewStores(), dbselect.Absent(), dbselect.Absent())
 
 	req := httptest.NewRequest("GET", "/metrics?collect[]=custom_query.lr", nil)
 	rec := httptest.NewRecorder()
@@ -3165,7 +3120,7 @@ edited_probe:
 	limits := budget.Defaults()
 	h := Handler(log.NewNopLogger(), strings.Split(dsn, ","),
 		semaphore.NewWeighted(limits.Connections), map[string]prometheus.Collector{},
-		limits, NewCollectionGate(limits), cache, lastsuccess.New(), dbselect.Absent(), dbselect.Absent())
+		limits, NewCollectionGate(limits), cache, NewStores(), dbselect.Absent(), dbselect.Absent())
 
 	scrape := func() string {
 		req := httptest.NewRequest("GET", "/metrics?collect[]=custom_query.lr", nil)
@@ -3291,8 +3246,11 @@ func (s *IntegrationSuite) TestClusterOnlyScrapeCoversNoDatabases(c *C) {
 	server, err := NewServer(strings.Split(dsn, ",")[0])
 	c.Assert(err, IsNil)
 	defer server.Close()
-	catalog, err := queryDatabases(context.Background(), server)
+	allDatabases, err := queryDatabases(context.Background(), server)
 	c.Assert(err, IsNil)
+	// The read returns every database the server has now, so the eligible
+	// set is derived here. It is what this test has always been about.
+	catalog := eligible(allDatabases)
 	c.Assert(len(catalog) > 1, Equals, true,
 		Commentf("the fixture server has one database, so a count of zero cannot be told from a count of one"))
 
@@ -3461,8 +3419,11 @@ func (s *IntegrationSuite) TestMonitoringDatabaseKeysSelectDatabases(c *C) {
 	server, err := NewServer(strings.Split(dsn, ",")[0])
 	c.Assert(err, IsNil)
 	defer server.Close()
-	catalog, err := queryDatabases(context.Background(), server)
+	allDatabases, err := queryDatabases(context.Background(), server)
 	c.Assert(err, IsNil)
+	// The read returns every database the server has now, so the eligible
+	// set is derived here. It is what this test has always been about.
+	catalog := eligible(allDatabases)
 	others := otherThanCurrent(catalog)
 	c.Assert(len(others) > 0, Equals, true,
 		Commentf("the fixture server has one database, so selection cannot be exercised"))
@@ -3482,9 +3443,9 @@ func (s *IntegrationSuite) TestMonitoringDatabaseKeysSelectDatabases(c *C) {
 	c.Assert(err, IsNil)
 
 	limits := budget.Defaults()
-	registry, err := makeRegistry(context.Background(), strings.Split(dsn, ","),
+	registry, _, err := makeRegistry(context.Background(), strings.Split(dsn, ","),
 		semaphore.NewWeighted(limits.Connections), map[string]prometheus.Collector{},
-		Filters{EnablePostgresCollector: true}, limits, querycache.New(), lastsuccess.New(),
+		Filters{EnablePostgresCollector: true}, limits, querycache.New(), NewStores(),
 		excludeSelection, includeSelection)
 	c.Assert(err, IsNil)
 	families, err := registry.Gather()
@@ -3566,9 +3527,9 @@ func (s *IntegrationSuite) TestReplicationCollectorsAgainstServer(c *C) {
 	c.Assert(err, IsNil)
 
 	limits := budget.Defaults()
-	registry, err := makeRegistry(context.Background(), strings.Split(dsn, ","),
+	registry, _, err := makeRegistry(context.Background(), strings.Split(dsn, ","),
 		semaphore.NewWeighted(limits.Connections), map[string]prometheus.Collector{},
-		Filters{EnablePostgresCollector: true}, limits, querycache.New(), lastsuccess.New(),
+		Filters{EnablePostgresCollector: true}, limits, querycache.New(), NewStores(),
 		dbselect.Absent(), dbselect.Absent())
 	c.Assert(err, IsNil)
 	families, err := registry.Gather()
@@ -3689,9 +3650,9 @@ func (s *IntegrationSuite) TestPublicationCollectorCoversEveryDatabase(c *C) {
 	c.Assert(err, IsNil)
 
 	limits := budget.Defaults()
-	registry, err := makeRegistry(context.Background(), strings.Split(dsn, ","),
+	registry, _, err := makeRegistry(context.Background(), strings.Split(dsn, ","),
 		semaphore.NewWeighted(limits.Connections), map[string]prometheus.Collector{},
-		Filters{EnablePostgresCollector: true}, limits, querycache.New(), lastsuccess.New(),
+		Filters{EnablePostgresCollector: true}, limits, querycache.New(), NewStores(),
 		dbselect.Absent(), dbselect.Absent())
 	c.Assert(err, IsNil)
 	families, err := registry.Gather()

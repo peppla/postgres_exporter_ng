@@ -179,7 +179,7 @@ func TestADeferredDatabaseIsNotAFailure(t *testing.T) {
 
 			var outcome databaseOutcome
 			published := publishedByName(func(ch chan<- prometheus.Metric) {
-				outcome = p.collectDatabase(ch, target, map[string]Collector{}, "198.51.100.9:5432", "")
+				outcome = p.collectDatabase(ch, target, map[string]Collector{}, "198.51.100.9:5432")
 			})
 
 			if outcome != outcomeDeferred {
@@ -370,7 +370,7 @@ func TestFewerWorkersThanDatabasesStillCoversThemAll(t *testing.T) {
 
 	var failed, deferred int
 	published := publishedPerDatabase(func(ch chan<- prometheus.Metric) {
-		failed, deferred = p.collectDatabases(ch, targets, map[string]Collector{}, "127.0.0.1:1", "")
+		failed, deferred, _ = p.collectDatabases(ch, targets, map[string]Collector{}, "127.0.0.1:1", "")
 	})
 
 	if deferred != 0 {
@@ -420,7 +420,7 @@ func TestManyDatabasesBehindHeldPermitsStayBounded(t *testing.T) {
 	type result struct{ failed, deferred int }
 	out := make(chan result, 1)
 	go func() {
-		f, d := p.collectDatabases(ch, targets, map[string]Collector{}, "127.0.0.1:1", "")
+		f, d, _ := p.collectDatabases(ch, targets, map[string]Collector{}, "127.0.0.1:1", "")
 		out <- result{f, d}
 	}()
 

@@ -1,5 +1,69 @@
 ## [Unreleased]
 
+* [BUGFIX] A request that reaches no server no longer leaves a profile slot or
+  a probe connection slot behind, and the schedules behind that slot go with
+  it. The `/probe` endpoint takes its slot from whatever target the request
+  names, before any SQL runs, and minted a schedule before anything connected,
+  and neither was given back when the connection failed. Twenty probes at
+  addresses with no server on them left twenty slots and twenty schedules. With
+  no `state` section configured, which is the default, nothing is ever released
+  either, so what those requests reserved stayed for the life of the process.
+  A connection that never opened is handled differently from a collector that
+  failed. A collector failing on a server the exporter reached is an ordinary
+  failure, and that scrape keeps its place in the rotation. A slot goes back
+  when the last request holding it leaves and no request has ever opened a
+  connection under it, so two scrapes failing on one new target at the same
+  time still leave nothing between them, while a server that answered earlier
+  and is unreachable now keeps its place and is released by `idle` as before.
+  The probe still answers 200 with the target down, which is unchanged.
+* [BUGFIX] A probe of a connection the exporter is also configured with no
+  longer takes that connection's database schedules when the probe stops being
+  asked for. The query engine names every configured seed in each of its
+  schedule keys, so one probe identity matching one seed reached every
+  query-engine schedule the process had and removed the lot, and the next
+  scrape started its database rotation again from the head of the cycle. The
+  probe endpoint now keeps its schedules in a store of its own, which is also
+  what retires them, so a probe target that stops being probed takes its own
+  schedules and reaches nothing the configuration is keeping. The probe's slot
+  still goes back when it goes quiet, so the capacity `state.probe_connections`
+  sets is unaffected. Only reachable where `state.idle` is set, since nothing is
+  released without it.
+* [CHANGE] A collector the server cannot run now says so instead of reporting
+  success. Three collectors return before running any SQL, because the
+  PostgreSQL version or the distribution does not have what they read:
+  `stat_io` below PostgreSQL 16, and `replication` and `stat_wal_receiver` on
+  Aurora. Each used to return no error, which `pg_scrape_collector_success 1`
+  then reported as a collector that had just worked. They now publish
+  `pg_scrape_collector_unsupported` with `reason="version"` or
+  `reason="distribution"`, with no `pg_scrape_collector_success` beside it and
+  no measurement series of their own, because there is no measurement. Other
+  selected collectors still publish theirs for the same database. Two of the
+  three are enabled by default, so every Aurora server was reporting a success
+  for a collector that has never run. A database with one of these is counted
+  in the new `pg_collector_databases_unsupported` rather than in
+  `pg_collector_databases_scraped`: the selection asked for something this
+  server cannot provide, so the database is not covered. The collector engine's
+  coverage counts are now `scraped + failed + unsupported == attempted`. A
+  database where a collector also failed is still counted as failed, so a fault
+  is never hidden behind an absent feature. Cluster-wide collectors report
+  their own status and do not enter the database counts. The custom-query
+  engine is unchanged: its queries carry no version or distribution guards.
+* [BUGFIX] A failed distribution-detection query is reported as an error
+  rather than answered as a standard PostgreSQL server. The detection reads
+  `aurora_version()` once per host and port and cached whatever it got,
+  including a read that failed, so one failed query made the exporter treat
+  that server as standard for the life of the process and run the two
+  Aurora-guarded collectors against it. A failed read is now returned to the
+  caller, which reports the collector as failed, and nothing is cached, so the
+  next scrape asks again.
+* [CHANGE] Removed `pg_collector_last_success_timestamp_seconds`,
+  `pg_collector_database_last_success_timestamp_seconds` and
+  `pg_exporter_database_last_success_timestamp_seconds`, with the retained
+  state that served them. A scrape already reports what happened to every
+  database and every collector in it, and a timestamp from an earlier scrape
+  answers a question Prometheus answers from the series it already has.
+  Scheduling never depended on them. Per-scrape outcomes and both engines'
+  coverage counts are unaffected.
 * [CHANGE] A collector the scrape never started on a database it did reach is
   reported as a deferral rather than as a collector that failed. It publishes
   `pg_scrape_collector_deferred` with `reason="scrape_deadline"` or
@@ -92,17 +156,7 @@
   knows nothing about the collectors inside it. A collector that fails on an
   open connection is now reported as `pg_collector_database_error` with
   `reason="scrape"`, beside a `pg_collector_database_up` that stays 1, because
-  the connection is not what went wrong. Each engine also reports when a
-  database was last collected without error, in
-  `pg_exporter_database_last_success_timestamp_seconds` and
-  `pg_collector_database_last_success_timestamp_seconds`, and the namespaced
-  collectors report per collector as well in
-  `pg_collector_last_success_timestamp_seconds`. The collector engine's
-  database-level time belongs to the selection the request made: a scrape that
-  asks for a subset of collectors gets the time that subset last completed, and
-  cannot read or move the time another selection completed. Two scrape jobs
-  with different `collect[]` sets therefore each see their own, separated by
-  their own target labels rather than by a label on the metric.
+  the connection is not what went wrong.
 
   Read these rather than `pg_up` to tell whether a scrape covered what it
   intended. `pg_up` reports whether connections worked, not whether collection

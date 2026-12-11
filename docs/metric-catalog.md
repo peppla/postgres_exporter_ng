@@ -120,15 +120,32 @@ not any collector succeeded.
 | `pg_collector_database_error` | gauge | boolean | 15-19 | One per database this scrape did not cover, labelled `reason` with `connect` for a connection that failed, `scrape` for a database-local collector that failed on a connection that worked, or `scrape_deadline` and `scrape_cancelled` for a collection that started and then had collectors it never got to. The last three keep `database_up` 1, because the connection is not what went wrong, and the two budget reasons assert nothing about the database: they say the exporter ran out of room part way through. A database where both a collector failed and another never started carries one series for each, and is still one database in `databases_failed`. A database where nothing at all started is in `database_deferred` instead. A closed set, never an error message. |
 | `pg_collector_database_excluded` | gauge | boolean | 15-19 | One per database an exclude list named. Databases left out by an include list are counted, not named, because that set can be the whole server. |
 | `pg_collector_databases_attempted` | gauge | databases | 15-19 | Selected databases this scrape started database-local work on. Selected minus deferred. |
-| `pg_collector_databases_scraped` | gauge | databases | 15-19 | Databases where every selected database-local collector ran without error. All of them, not the ones a scheduling decision happened to start. Stricter than the query engine's `pg_exporter_databases_scraped`, which counts one scrape that returned no error and says nothing about the collectors inside it. |
+| `pg_collector_databases_scraped` | gauge | databases | 15-19 | Databases where every selected database-local collector ran without error. All of them, not the ones a scheduling decision happened to start. A database where a selected collector cannot run on this server is in `pg_collector_databases_unsupported` instead, because one of the collectors asked for could not run and so the database is not fully covered. Stricter than the query engine's `pg_exporter_databases_scraped`, which counts one scrape that returned no error and says nothing about the collectors inside it. |
 | `pg_collector_databases_failed` | gauge | databases | 15-19 | Databases this scrape started database-local work on and did not finish, because the connection failed, a collector failed, or the scrape ran out of room before every selected collector had its turn. A database whose remaining collectors were deferred is an attempt that did not finish, counted here once and not in `databases_deferred`. A database where nothing at all started is counted in `databases_deferred` and not here. Why it did not finish is in `pg_collector_database_error`. |
 | `pg_collector_databases_deferred` | gauge | databases | 15-19 | Selected databases this scrape did not start work on, for want of room within its budget. Not covered and not failed: nothing was tried, so nothing is known to be wrong with them. |
+| `pg_collector_databases_unsupported` | gauge | databases | 15-19 | Databases this scrape started database-local work on and did not cover, because a selected collector cannot run on this server: its PostgreSQL version or its distribution does not have what the collector reads. Nothing is wrong with these databases and they are never counted in `pg_collector_databases_failed`. Which collector and why is in `pg_scrape_collector_unsupported`. A database where a collector also failed is counted as failed instead, so a fault is not hidden behind an absent feature. Cluster collectors report their own unsupported status and are not counted here, because this counts databases. |
 | `pg_collector_database_deferred` | gauge | boolean | 15-19 | One per database this scrape did not start work on, labelled `reason` with `no_connection_permit` for work that waited for a connection and did not get one, `scrape_deadline` for work the scrape ran out of time to start, or `scrape_cancelled` for work the scrape was cancelled before starting. Also published for the configured connection database when that connection itself was deferred, whether or not selection kept it, so it can name one more database than `databases_deferred` counts, in the same way `database_up` can. A deferral is not an error and is never counted in `database_error`. |
 | `pg_scrape_collector_success` | gauge | boolean | 15-19 | Whether one collector finished on one database. `datname` is empty for a cluster collector, which Prometheus treats as absent. Absent for a collector this scrape never started, which is in `pg_scrape_collector_deferred` instead. |
 | `pg_scrape_collector_deferred` | gauge | boolean | 15-19 | One per collector this scrape did not start on this database, labelled `reason` with `scrape_deadline` for a turn that came after the scrape ran out of time, or `scrape_cancelled` for a scrape that was cancelled. No SQL ran, so this is not a collector that failed and there is no `pg_scrape_collector_success` beside it. The connection was already open and already held its permit, so `no_connection_permit` cannot appear here. `datname` is empty for a cluster collector. |
+| `pg_scrape_collector_unsupported` | gauge | boolean | 15-19 | One per selected collector this server cannot run, labelled `reason` with `version` for a PostgreSQL older than the feature the collector reads, or `distribution` for a distribution that does not have it. Nothing is wrong with the server, so this is not a failure and there is no `pg_scrape_collector_success` beside it, and the collector it names publishes no measurement series either, because there is no measurement. Other selected collectors still publish theirs for the same database. `datname` is empty for a cluster collector, which reports here and does not enter the database counts. |
 | `pg_scrape_collector_duration_seconds` | gauge | seconds | 15-19 | How long one collector took on one database. |
-| `pg_collector_database_last_success_timestamp_seconds` | gauge | seconds since the epoch | 15-19 | When the database-local collectors this request selected last all ran on this database without error in one scrape. The selection is remembered rather than labelled: a request for a subset gets the time that subset last completed and cannot read or move another selection's time, and two scrape jobs with different `collect[]` sets are separated by their own target labels. Published on the paths that collected nothing too, so a database that is failing keeps the time it was last covered. One record per selection per database is held in the process, which is bounded by how many `collect[]` profiles are scraped. Nothing removes a record while the process runs: the store records and reads, and bounded cleanup is not implemented yet. The `target` label is this process's identity for the connection; it is not stable across restarts. |
-| `pg_collector_last_success_timestamp_seconds` | gauge | seconds since the epoch | 15-19 | When this collector last ran on this database without error. Absent for a collector this process has never run successfully there, which is not the same as one that last succeeded at the epoch. Published on the paths that run no collector too, so a database that cannot be connected to keeps the time it last worked, and omitted for a database the configuration no longer selects while that state is kept for a request that selects it again. The `target` label is this process's identity for the connection; it is not stable across restarts. |
+
+### Exposition errors
+
+`promhttp_metric_handler_errors_total{cause="gathering"}` counts requests whose
+metric gathering failed. Each failed gather increments it once, regardless of
+the number of rejected metrics. The endpoint can return HTTP 200 with partial
+metrics in this case.
+
+The counter persists across requests to this endpoint and resets when the
+process restarts. It includes failures across the endpoint's collection
+selections. The handler increments it after gathering, so the updated value
+appears in a subsequent response.
+
+Database connection and SQL collection health are separate. `pg_up` and
+`pg_exporter_last_scrape_error` can report successful collection while gathering
+rejects samples. A duplicate can leave other samples from the same family in the
+response. Do not depend on which conflicting sample survives.
 
 ## database
 
@@ -140,7 +157,7 @@ Database sizes, from `pg_database`.
 | Labels | `datname` |
 | Cardinality | one series per database on the server |
 | Reset | none, this is a current size |
-| Availability | all versions; needs `CONNECT` on the database or the size is skipped |
+| Availability | all versions; needs `CONNECT` on the database or the size is skipped. Enabled by default in this exporter. |
 | Partial failure | the collector fails as a unit |
 
 | metric | type | unit | versions | what it measures |
@@ -157,7 +174,7 @@ How close each database is to transaction ID wraparound.
 | Labels | `datname` |
 | Cardinality | one series per database on the server |
 | Reset | none, these fall when a freeze advances the oldest unfrozen ID |
-| Availability | all versions |
+| Availability | all versions. Enabled by default in this exporter. |
 | Partial failure | the collector fails as a unit; a row whose age is NULL is skipped and emits nothing |
 
 | metric | type | unit | versions | what it measures |
@@ -175,7 +192,7 @@ Which extensions a database has, and which it could have.
 | Labels | `datname`, `name`, and `default_version` and `installed_version` or `relocatable` and `version` |
 | Cardinality | one series per extension per selected database, bounded by what is installed |
 | Reset | none |
-| Availability | all versions; reads catalogues only, so no extension is needed to collect it |
+| Availability | all versions; reads catalogues only, so no extension is needed to collect it. Enabled by default in this exporter. |
 | Partial failure | the collector fails as a unit, per database |
 
 | metric | type | unit | versions | what it measures |
@@ -193,7 +210,7 @@ Lock counts by mode.
 | Labels | `datname`, `mode` |
 | Cardinality | one series per database per lock mode, so up to eight per database |
 | Reset | none, this is a current count |
-| Availability | all versions; `pg_monitor` or superuser to see other users' locks |
+| Availability | all versions; `pg_monitor` or superuser to see other users' locks. Enabled by default in this exporter. |
 | Partial failure | the collector fails as a unit |
 
 | metric | type | unit | versions | what it measures |
@@ -214,7 +231,7 @@ misled by the names.
 | Labels | none |
 | Cardinality | two series per server |
 | Reset | none, these describe the present |
-| Availability | all versions; `pg_monitor` to see other users' sessions, otherwise the counts are of your own |
+| Availability | all versions; `pg_monitor` to see other users' sessions, otherwise the counts are of your own. Disabled by default in this exporter. |
 | Partial failure | the collector fails as a unit |
 
 | metric | type | unit | versions | what it measures |
@@ -232,7 +249,7 @@ When the server started.
 | Labels | none |
 | Cardinality | one series per server |
 | Reset | the value changes when the server restarts, which is the point of it. Normally it advances, because the new start is later than the old one. |
-| Availability | all versions |
+| Availability | all versions. Enabled by default in this exporter. |
 | Partial failure | the collector fails as a unit |
 
 | metric | type | unit | versions | what it measures |
@@ -249,7 +266,7 @@ How long sessions have been idle.
 | Labels | `state`, `application_name` |
 | Cardinality | unbounded. `application_name` is whatever clients set, so a client that puts a request id in it mints a series per request |
 | Reset | none, this describes the present |
-| Availability | all versions; `pg_monitor` to see other users' sessions |
+| Availability | all versions; `pg_monitor` to see other users' sessions. Disabled by default in this exporter. |
 | Partial failure | the collector fails as a unit |
 
 | metric | type | unit | versions | what it measures |
@@ -266,7 +283,7 @@ Whether this server is a standby, and how far behind it is.
 | Labels | none |
 | Cardinality | two series per server |
 | Reset | none |
-| Availability | all versions; the lag is meaningful only on a standby and reads zero on a primary |
+| Availability | all versions; the lag is meaningful only on a standby and reads zero on a primary. Not available on Aurora, where the collector publishes `pg_scrape_collector_unsupported` with `reason="distribution"` and no `pg_scrape_collector_success`. Enabled by default in this exporter. |
 | Partial failure | the collector fails as a unit |
 
 | metric | type | unit | versions | what it measures |
@@ -284,7 +301,7 @@ Replication slot positions.
 | Labels | `slot_name`, `plugin`, `slot_type` |
 | Cardinality | one series per slot, bounded by `max_replication_slots` |
 | Reset | none, LSNs advance and are reset only by recreating a slot |
-| Availability | all versions; `pg_monitor` or superuser |
+| Availability | all versions; `pg_monitor` or superuser. Enabled by default in this exporter. |
 | Partial failure | the collector fails as a unit |
 
 | metric | type | unit | versions | what it measures |
@@ -304,7 +321,7 @@ When each running autovacuum started.
 | Labels | `relname` |
 | Cardinality | one series per relation currently being autovacuumed, so bounded by `autovacuum_max_workers` at any moment, but the set of relation names over time is not bounded |
 | Reset | none, a series disappears when the vacuum finishes |
-| Availability | all versions; `pg_monitor` to see the autovacuum workers' queries |
+| Availability | all versions; `pg_monitor` to see the autovacuum workers' queries. Disabled by default in this exporter. |
 | Partial failure | the collector fails as a unit |
 
 | metric | type | unit | versions | what it measures |
@@ -327,7 +344,7 @@ migration mapping rather than something to do quietly.
 | Labels | `collector`, `server` |
 | Cardinality | 26 series per server, of which 13 duplicate the other 13 |
 | Reset | `pg_stat_reset_shared('bgwriter')` for the writer counters. From 17 the checkpoint counters come from `pg_stat_checkpointer` and are reset by `pg_stat_reset_shared('checkpointer')`, so this one section has two reset sources there and one below it. A crash that loses the statistics file resets both. |
-| Availability | PostgreSQL 17 moved checkpoint counters from `pg_stat_bgwriter` to `pg_stat_checkpointer`; the collector reads whichever exists. `checkpoints_done` and `slru_written` need 18 |
+| Availability | PostgreSQL 17 moved checkpoint counters from `pg_stat_bgwriter` to `pg_stat_checkpointer`; the collector reads whichever exists. `checkpoints_done` and `slru_written` need 18. Enabled by default in this exporter. |
 | Partial failure | the collector fails as a unit |
 
 Times here are milliseconds, which the names do not say.
@@ -371,7 +388,7 @@ Per-database activity, from `pg_stat_database`.
 | Labels | `datid`, `datname` |
 | Cardinality | one series per database on the server, per metric |
 | Reset | `pg_stat_reset()` run in that database, and a crash that loses the statistics file |
-| Availability | all versions; the parallel worker counters need 18 |
+| Availability | all versions; the parallel worker counters need 18. Enabled by default in this exporter. |
 | Partial failure | the collector fails as a unit |
 
 Times here are milliseconds, which the names do not say.
@@ -408,7 +425,7 @@ I/O by backend type, object and context, from `pg_stat_io`.
 | Labels | `backend_type`, `io_object`, `io_context` |
 | Cardinality | one series per combination the server reports, which is bounded by PostgreSQL's own enumerations and is around a hundred per metric |
 | Reset | `pg_stat_reset_shared('io')`, and a crash that loses the statistics file |
-| Availability | `pg_stat_io` was added in PostgreSQL 16, so nothing here is published on 15 |
+| Availability | `pg_stat_io` was added in PostgreSQL 16, so nothing here is published on 15. On 15 the collector publishes `pg_scrape_collector_unsupported` with `reason="version"` and no `pg_scrape_collector_success`, because it cannot run rather than having nothing to report. Disabled by default in this exporter. |
 | Partial failure | the collector fails as a unit |
 
 Times here are milliseconds, which the names do not say, and they are zero
@@ -471,7 +488,7 @@ the connected database alone and so described only that one.
 | Labels | `datname`, `pubname` |
 | Cardinality | one series per publication per selected database, bounded by what is defined |
 | Reset | none, these are definitions rather than counters |
-| Availability | all versions |
+| Availability | all versions. Enabled by default in this exporter. |
 | Partial failure | the collector fails as a unit, per database |
 
 | metric | type | unit | versions | what it measures |
@@ -493,7 +510,7 @@ subscriber.
 | Labels | `pid`, `usename`, `application_name`, `client_addr`, `state` |
 | Cardinality | one series per connected client, and `pid` changes on reconnection, so the set grows with reconnections rather than with clients |
 | Reset | none, a series disappears when the client disconnects |
-| Availability | all versions; `pg_monitor` to see other users' sessions. Empty on a server with no replication clients, which is no series rather than zero |
+| Availability | all versions; `pg_monitor` to see other users' sessions. Empty on a server with no replication clients, which is no series rather than zero. Enabled by default in this exporter. |
 | Partial failure | the collector fails as a unit |
 
 | metric | type | unit | versions | what it measures |
@@ -510,7 +527,7 @@ What a primary knows about the standbys connected to it.
 | Labels | `pid`, `usename`, `application_name`, `client_addr`, `state`, `sync_state` |
 | Cardinality | one series per connected standby per metric, and `pid` changes on reconnection |
 | Reset | none, positions advance and lags are current measurements |
-| Availability | all versions. Empty on a standby and on a primary with nothing connected, which is no series rather than zero. `client_addr` is empty for a standby connected over a Unix socket |
+| Availability | all versions. Empty on a standby and on a primary with nothing connected, which is no series rather than zero. `client_addr` is empty for a standby connected over a Unix socket. Enabled by default in this exporter. |
 | Partial failure | the collector fails as a unit. A NULL position or lag is omitted rather than published as zero, because a standby that has not reported yet has no lag and zero would read as none |
 
 | metric | type | unit | versions | what it measures |
@@ -539,7 +556,7 @@ PostgreSQL 18 rather than read off the code.
 | Labels | `subid`, `subname`, `pid` |
 | Cardinality | one series per subscription per metric, for the subscriptions that have something to report. `pid` is empty when the worker is not running, and a subscription with no worker has no positions or times either, so it has no series at all: there is no state indicator here saying that a subscription exists and is idle |
 | Reset | none |
-| Availability | all versions. Empty where nothing subscribes, which is no series rather than zero |
+| Availability | all versions. Empty where nothing subscribes, which is no series rather than zero. Enabled by default in this exporter. |
 | Partial failure | the collector fails as a unit. A NULL position or time is omitted rather than published as zero |
 
 | metric | type | unit | versions | what it measures |
@@ -560,7 +577,7 @@ Per-index usage and size estimates.
 | Labels | `datname`, `schemaname`, `relname`, `indexrelname` |
 | Cardinality | one series per index per selected database, per metric. The largest family here on a schema with many indexes |
 | Reset | `pg_stat_reset()` in that database for the scan counters; the page and tuple estimates are maintained by the index build and by vacuum and analyze |
-| Availability | all versions. Covers indexes of ordinary, TOAST and materialised-view relations, outside `pg_catalog`, `information_schema` and the TOAST schemas |
+| Availability | all versions. Covers indexes of ordinary, TOAST and materialised-view relations, outside `pg_catalog`, `information_schema` and the TOAST schemas. Enabled by default in this exporter. |
 | Partial failure | the collector fails as a unit, per database. An index that was not collected emits no series |
 
 | metric | type | unit | versions | what it measures |
@@ -585,7 +602,7 @@ below be published alongside the activity counters from one scan.
 | Labels | `datname`, `schemaname`, `relname` |
 | Cardinality | one series per relation per selected database, per metric |
 | Reset | `pg_stat_reset()` in that database for the counters and the last-run timestamps; the `pg_class` estimates are updated by vacuum and analyze and do not reset |
-| Availability | all versions. Covers ordinary, TOAST, materialised-view and partitioned relations outside the system schemas. `n_tup_newpage_upd` needs 16, `relallfrozen` and the four `total_*_time` metrics need 18 |
+| Availability | all versions. Covers ordinary, TOAST, materialised-view and partitioned relations outside the system schemas. `n_tup_newpage_upd` needs 16, `relallfrozen` and the four `total_*_time` metrics need 18. Enabled by default in this exporter. |
 | Partial failure | the collector fails as a unit, per database. A relation that was not collected emits no series, which is not a zero |
 
 Times here are milliseconds, which the names do not say.
@@ -635,7 +652,7 @@ The WAL receiver on a standby.
 | Labels | `upstream_host`, `slot_name`, `status` |
 | Cardinality | one series per metric on a standby, none on a primary |
 | Reset | the LSNs are taken modulo 2^52 before publishing, so they wrap, and a wrap looks like a counter reset |
-| Availability | all versions. Publishes nothing on a primary, where `pg_stat_wal_receiver` is empty, and nothing on Aurora. Disabled by default in this exporter. A row with any NULL in it is skipped entirely |
+| Availability | all versions. Publishes nothing on a primary, where `pg_stat_wal_receiver` is empty, which is a supported collector with nothing to report and counts as a success. Not available on Aurora, where the collector publishes `pg_scrape_collector_unsupported` with `reason="distribution"` and no `pg_scrape_collector_success`. The two cases are different and now read differently. Enabled by default in this exporter. A row with any NULL in it is skipped entirely |
 | Partial failure | the collector fails as a unit |
 
 The LSN and time metrics are published as counters. A timestamp is not a
@@ -663,7 +680,7 @@ Buffer and disk reads per index.
 | Labels | `datname`, `schemaname`, `relname`, `indexrelname` |
 | Cardinality | one series per index per selected database, per metric |
 | Reset | `pg_stat_reset()` in that database |
-| Availability | all versions |
+| Availability | all versions. Disabled by default in this exporter. |
 | Partial failure | the collector fails as a unit, per database |
 
 | metric | type | unit | versions | what it measures |
@@ -681,7 +698,7 @@ Buffer and disk reads per table, including its TOAST relations.
 | Labels | `datname`, `schemaname`, `relname` |
 | Cardinality | one series per relation per selected database, per metric |
 | Reset | `pg_stat_reset()` in that database |
-| Availability | all versions. The TOAST metrics are zero for a table without a TOAST relation, which is not the same as absent |
+| Availability | all versions. The TOAST metrics are zero for a table without a TOAST relation, which is not the same as absent. Enabled by default in this exporter. |
 | Partial failure | the collector fails as a unit, per database |
 
 | metric | type | unit | versions | what it measures |
@@ -705,7 +722,7 @@ Write-ahead log on disk.
 | Labels | none |
 | Cardinality | two series per server |
 | Reset | none, these are current sizes |
-| Availability | all versions; needs `pg_monitor` or superuser to list the WAL directory |
+| Availability | all versions; needs `pg_monitor` or superuser to list the WAL directory. Disabled by default in this exporter. |
 | Partial failure | the collector fails as a unit |
 
 | metric | type | unit | versions | what it measures |
@@ -751,12 +768,6 @@ unit. Both are defensible on their own and together they mean a dashboard
 author has to check each family.
 
 `pg_stat_io_reueses_total` is a misspelling of `reuses`.
-
-`pg_replication_slot_slot_confirmed_flush_lsn` is zero for a physical slot,
-which has no confirmed flush position. The query coalesces the NULL away, so a
-column that does not apply reads as a consumer that has confirmed nothing. The
-contract asks for missing and zero to stay distinguishable and here they do
-not.
 
 Three label sets are unbounded, and nothing in the exposition says so.
 `pg_stat_statements` mints a series per statement shape per user per database,

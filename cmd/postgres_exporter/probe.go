@@ -24,12 +24,14 @@ import (
 	"github.com/percona/postgres_exporter/collector"
 	"github.com/percona/postgres_exporter/config"
 	"github.com/percona/postgres_exporter/internal/budget"
+	"github.com/percona/postgres_exporter/internal/slots"
+	"github.com/percona/postgres_exporter/internal/targetid"
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/prometheus/client_golang/prometheus/promhttp"
 	"golang.org/x/sync/semaphore"
 )
 
-func handleProbe(logger log.Logger, excludeDatabases []string, connSema *semaphore.Weighted, limits budget.Limits, gate *semaphore.Weighted) http.HandlerFunc {
+func handleProbe(logger log.Logger, excludeDatabases []string, connSema *semaphore.Weighted, limits budget.Limits, gate *semaphore.Weighted, stores Stores) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		// The probe collects, so it spends the same budget as /metrics. It
 		// used to take neither the admission slot nor a deadline, so the
@@ -88,7 +90,52 @@ func handleProbe(logger log.Logger, excludeDatabases []string, connSema *semapho
 
 		// TODO(@sysadmind): Timeout
 
-		tl := log.With(logger, "target", target)
+		// A slot for this connection, taken before any SQL and after the
+		// target has been validated above.
+		//
+		// This endpoint's target comes from the request, so nothing
+		// configures how many distinct connections it will be asked about. It
+		// keeps a schedule per connection, which is what makes it a Prometheus
+		// target rather than a one-off check, and which is also what grows
+		// without a limit here.
+		//
+		// Named by the connection's identity rather than by the target
+		// string, so two spellings of one connection are one slot and a
+		// connection string does not end up in a map key.
+		id, _ := targetid.ID(dsn.GetConnectionString())
+		key := slots.Key{Kind: slots.Context, Name: id}
+		held, refused, admitted := stores.Slots.Admit(key)
+		if !admitted {
+			contextsRejected.Inc()
+			level.Warn(logger).Log("msg", "Refused a probe connection", "target", loggableTarget(target))
+			http.Error(w, "probe connection refused: every connection slot is held by one that is still being probed, "+refused.Name,
+				http.StatusServiceUnavailable)
+			return
+		}
+
+		// What this request reserved, and how to ask afterwards whether it was
+		// about a server anybody reached. The collectors below fill in the
+		// answer. Until they do it is no, which is the way round that leaves
+		// nothing behind when the request stops early.
+		//
+		// The target of a probe comes from the request, so an address nobody
+		// is running a server on is a target this endpoint will mint a slot
+		// and a schedule for. The probe still answers 200 with the target
+		// down, which is right, but there is nothing to remember about a
+		// server nobody connected to.
+		probe := reservation{needs: []slots.Key{key}}
+		// The hold goes back with this request's outcome, and a connection no
+		// request ever reached a server on goes with it. In a closure, so the
+		// outcome is read when the request ends rather than captured here,
+		// where it is always no.
+		defer func() { held(probe.outcome()) }()
+		// Registered after the release, so it runs before it. A connection
+		// this request is still using is not swept while it is using it.
+		defer stores.Slots.Sweep()
+
+		// Redacted, because this label is attached to every line this request
+		// logs and the target comes from the request.
+		tl := log.With(logger, "target", loggableTarget(target))
 
 		registry := prometheus.NewRegistry()
 
@@ -102,6 +149,17 @@ func handleProbe(logger log.Logger, excludeDatabases []string, connSema *semapho
 			IncludeDatabases(*includeDatabases),
 			WithContext(ctx),
 			WithConnectionsSemaphore(connSema, limits.Connections),
+			// This endpoint builds an exporter for each request, so anything
+			// it needs to remember between requests has to come from the
+			// process. Without the schedule its rotation pointer was nil,
+			// which is no rotation at all, and discovery here can offer
+			// several databases, so its selected set had the same database
+			// offered the first attempt every time.
+			//
+			// The probe store, not the configured one. These schedules last
+			// as long as this target keeps being probed, and the slot taken
+			// above is what says when that stops.
+			WithRotation(stores.ProbeRotation),
 		}
 
 		// Both engines on this endpoint open through the same clamping
@@ -124,6 +182,18 @@ func handleProbe(logger log.Logger, excludeDatabases []string, connSema *semapho
 
 		// Cleanup underlying connections to prevent connection leaks
 		defer pc.Close()
+
+		// The probe collector's connection is the answer, and the query
+		// engine running on the same registry is not asked.
+		//
+		// Nothing can make the two disagree except a flap between their two
+		// attempts, and in that case saying no costs little: a slot only goes
+		// when no request that has ever held it reached the server, so the
+		// schedule behind it holds nothing an earlier scrape put there, and
+		// the next probe of this target builds it again. A target some
+		// request did reach is never taken back by this one, whichever engine
+		// failed.
+		probe.reached = pc.ReachedServer
 
 		// TODO(@sysadmind): Remove the registry.MustRegister() call below and instead handle the collection here. That will allow
 		// for the passing of context, handling of timeouts, and more control over the collection.

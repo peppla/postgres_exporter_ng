@@ -511,3 +511,79 @@ func descName(m prometheus.Metric) string {
 	}
 	return rest[:end]
 }
+
+// catalogDefaultStates reads what the catalogue says about each collector
+// running unless it is turned off.
+//
+// The claim lives in the Availability row of each collector's section, as one
+// of two fixed sentences. A section whose row says neither is absent from what
+// comes back, and the caller is what reports that, because the first version
+// of this said a missing statement was reported and nothing reported it.
+func catalogDefaultStates(t *testing.T) map[string]bool {
+	t.Helper()
+	body, err := os.ReadFile(catalogPath)
+	if err != nil {
+		t.Fatalf("reading the catalogue: %s", err)
+	}
+
+	states := map[string]bool{}
+	section := ""
+	for _, line := range strings.Split(string(body), "\n") {
+		if name, ok := strings.CutPrefix(line, "## "); ok {
+			section = strings.TrimSpace(name)
+			continue
+		}
+		if section == "" || !strings.HasPrefix(line, "| Availability |") {
+			continue
+		}
+		switch {
+		case strings.Contains(line, "Enabled by default in this exporter"):
+			states[section] = true
+		case strings.Contains(line, "Disabled by default in this exporter"):
+			states[section] = false
+		}
+	}
+	return states
+}
+
+// TestCatalogRecordsWhetherACollectorRunsByDefault is the drift this file did
+// not watch for.
+//
+// The names, the types, the labels and now the default declarations are
+// checked against the code. The measurement descriptions, the availability
+// notes and the lifecycle statements are not, and are kept true by review
+// alone, which is how one of them went six days stale: stat_wal_receiver was
+// switched on in PR 20 and its entry went on saying it was off.
+//
+// It checks three things, and the first version checked only the second. A
+// collector whose section states no default fails, which is what stops this
+// protecting two entries while reading as though it protects them all. A
+// statement that disagrees with the registration fails. And a statement about
+// something that is not a registered collector fails.
+func TestCatalogRecordsWhetherACollectorRunsByDefault(t *testing.T) {
+	stated := catalogDefaultStates(t)
+	if len(stated) == 0 {
+		t.Fatal("the catalogue states this for no collector at all, so this check reads nothing")
+	}
+
+	for name, enabled := range collectorDefaults {
+		said, ok := stated[name]
+		if !ok {
+			t.Errorf("the catalogue's %s section says nothing about whether it runs by default", name)
+			continue
+		}
+		if said != enabled {
+			was, is := "disabled", "enabled"
+			if said {
+				was, is = "enabled", "disabled"
+			}
+			t.Errorf("the catalogue says %s is %s by default and it is %s", name, was, is)
+		}
+	}
+
+	for name := range stated {
+		if _, ok := collectorDefaults[name]; !ok {
+			t.Errorf("the catalogue states a default for %s, which is not a registered collector", name)
+		}
+	}
+}

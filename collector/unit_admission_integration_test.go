@@ -38,7 +38,7 @@ import (
 	"github.com/go-kit/log"
 	_ "github.com/lib/pq"
 	"github.com/percona/postgres_exporter/internal/dbselect"
-	"github.com/percona/postgres_exporter/internal/lastsuccess"
+	"github.com/percona/postgres_exporter/internal/rotation"
 	"github.com/prometheus/client_golang/prometheus"
 	"golang.org/x/sync/semaphore"
 )
@@ -47,8 +47,10 @@ import (
 // controlName is the database every case here connects to, and controlUp is
 // its own database_up entry rather than whichever database published last.
 const (
-	controlName = "postgres"
-	controlUp   = "pg_collector_database_up/" + controlName + "/"
+	controlName   = "postgres"
+	controlUp     = "pg_collector_database_up/" + controlName + "/"
+	attempted     = "pg_collector_databases_attempted//"
+	deferredCount = "pg_collector_databases_deferred//"
 )
 
 func liveDSN(t *testing.T) string {
@@ -105,7 +107,7 @@ func TestOnARealConnectionTheHealthyCaseRunsAndTheEndedCaseDoesNot(t *testing.T)
 	t.Cleanup(cancelLive)
 	var healthy localOutcome
 	healthySeries := unitSeries(func(ch chan<- prometheus.Metric) {
-		healthy = runLocalCollectors(live, local, inst, ch, log.NewNopLogger(), "app", lastsuccess.New())
+		healthy = runLocalCollectors(live, local, inst, ch, log.NewNopLogger(), "app")
 	})
 	if healthy.ran != 1 || ran.Load() != 1 {
 		t.Fatalf("the healthy case did not run: outcome %+v, %d runs", healthy, ran.Load())
@@ -119,7 +121,7 @@ func TestOnARealConnectionTheHealthyCaseRunsAndTheEndedCaseDoesNot(t *testing.T)
 	t.Cleanup(cancelExpired)
 	var ended localOutcome
 	endedSeries := unitSeries(func(ch chan<- prometheus.Metric) {
-		ended = runLocalCollectors(expired, local, inst, ch, log.NewNopLogger(), "app", lastsuccess.New())
+		ended = runLocalCollectors(expired, local, inst, ch, log.NewNopLogger(), "app")
 	})
 
 	if got := ran.Load(); got != 0 {
@@ -143,10 +145,12 @@ func TestOnARealConnectionTheHealthyCaseRunsAndTheEndedCaseDoesNot(t *testing.T)
 // against the server, rather than the function it calls.
 //
 // The healthy run proves the path reaches real SQL on a database the fan-out
-// opened for itself. The ended run proves the same path stops before any SQL
-// and reports the database as an incomplete attempt with the budget as its
-// cause, keeping database_up at 1 because the connection is not what went
-// wrong.
+// opened for itself. The ended run is the earlier boundary, the database's own
+// admission check: the scrape's time is gone before the database is reached, so
+// nothing is connected to and the database is deferred rather than attempted.
+// The boundary this component protects, where the connection opens and the
+// collectors are then deferred, is in
+// TestTheFanOutPathDefersUnitsAfterItsConnectionWorked.
 func TestTheOtherDatabasePathReachesItsCollectors(t *testing.T) {
 	dsn := liveDSN(t)
 
@@ -159,17 +163,16 @@ func TestTheOtherDatabasePathReachesItsCollectors(t *testing.T) {
 
 	run := func(ctx context.Context) (databaseOutcome, map[string]MetricResult) {
 		p := PostgresCollector{
-			Collectors:  local,
-			logger:      log.NewNopLogger(),
-			ctx:         ctx,
-			connSema:    semaphore.NewWeighted(2),
-			dbWorkers:   2,
-			lastSuccess: lastsuccess.New(),
-			instance:    &instance{dsn: dsn, name: "live"},
+			Collectors: local,
+			logger:     log.NewNopLogger(),
+			ctx:        ctx,
+			connSema:   semaphore.NewWeighted(2),
+			dbWorkers:  2,
+			instance:   &instance{dsn: dsn, name: "live"},
 		}
 		var outcome databaseOutcome
 		published := publishedByReason(func(ch chan<- prometheus.Metric) {
-			outcome = p.collectDatabase(ch, target, local, "live", selectionOf(local))
+			outcome = p.collectDatabase(ch, target, local, "live")
 		})
 		return outcome, published
 	}
@@ -279,7 +282,6 @@ func TestTheFanOutPathDefersUnitsAfterItsConnectionWorked(t *testing.T) {
 	t.Cleanup(func() { delete(collectorScopes, "stat_fixture_live") })
 
 	target := dbTarget{datname: "postgres", dsn: dsn}
-	store := lastsuccess.New()
 
 	run := func(n int64, err error) (databaseOutcome, map[string]MetricResult, *atomic.Int32, *atomic.Int64) {
 		var ran atomic.Int32
@@ -287,24 +289,22 @@ func TestTheFanOutPathDefersUnitsAfterItsConnectionWorked(t *testing.T) {
 		ctx := newCountedCheck(context.Background(), n)
 		local := map[string]Collector{"stat_fixture_live": reportingCollector{ran: &ran, atRun: &atRun, ctx: ctx, err: err}}
 		p := PostgresCollector{
-			Collectors:  local,
-			logger:      log.NewNopLogger(),
-			ctx:         ctx,
-			connSema:    semaphore.NewWeighted(2),
-			dbWorkers:   2,
-			lastSuccess: store,
-			instance:    &instance{dsn: dsn, name: "live"},
+			Collectors: local,
+			logger:     log.NewNopLogger(),
+			ctx:        ctx,
+			connSema:   semaphore.NewWeighted(2),
+			dbWorkers:  2,
+			instance:   &instance{dsn: dsn, name: "live"},
 		}
 		var outcome databaseOutcome
 		published := publishedByFamilyAndReason(func(ch chan<- prometheus.Metric) {
-			outcome = p.collectDatabase(ch, target, local, "live", selectionOf(local))
+			outcome = p.collectDatabase(ch, target, local, "live")
 		})
 		return outcome, published, &ran, &atRun
 	}
 
-	// The healthy run first, with the boundary out of reach. It records the
-	// last-success times the deferred run below has to keep, and it is the
-	// premise for every assertion here: the collector has somewhere to run.
+	// The healthy run first, with the boundary out of reach. It is the premise
+	// for every assertion here: the collector has somewhere to run.
 	healthy, healthySeries, healthyRan, atRun := run(1<<40, nil)
 	if healthy != outcomeScraped || healthyRan.Load() != 1 {
 		t.Fatalf("the healthy run came to %v with %d collector runs, want scraped with 1", healthy, healthyRan.Load())
@@ -345,23 +345,26 @@ func TestTheFanOutPathDefersUnitsAfterItsConnectionWorked(t *testing.T) {
 	if _, found := published["pg_scrape_collector_deferred/"+controlName+"/"+dbselect.ReasonDeadline]; !found {
 		t.Errorf("the collector that never started is not named: %v", published)
 	}
-	if _, found := published["pg_collector_last_success_timestamp_seconds/"+controlName+"/"]; !found {
-		t.Errorf("the deferred collector lost the time it last worked, which the healthy run recorded: %v", published)
-	}
 }
 
 // TestTheControlDatabasePathDefersUnitsAfterItsConnectionWorked is the same
-// boundary on the other path, the control connection inside Collect.
+// boundary for the configured connection database, through the whole engine:
+// admission, the baseline connection, the catalogue read, the scope split and
+// the rotated fan-out. There is no separate control-local path any more, so
+// what this covers is that database taking its turn like the others.
 //
-// This one goes through the whole engine: admission, the connection, the
-// catalogue read and the scope split, which is what a test calling the shared
-// runner cannot show.
+// There are two different boundaries for it and this one is the later. The
+// earlier is the baseline connection succeeding and the database's own
+// admission then finding no time left, which gives a deferred database that
+// keeps the connection observation, up 1, and attempts nothing. The predicate
+// below therefore requires an attempt as well as an open connection and no
+// collector run, because without that it stops at the earlier boundary and
+// then asserts things only the later one produces.
 func TestTheControlDatabasePathDefersUnitsAfterItsConnectionWorked(t *testing.T) {
 	dsn := liveDSN(t)
 	collectorScopes["stat_fixture_live"] = scopeDatabase
 	t.Cleanup(func() { delete(collectorScopes, "stat_fixture_live") })
 
-	store := lastsuccess.New()
 	run := func(n int64) (map[string]MetricResult, *atomic.Int32, *atomic.Int64) {
 		var ran atomic.Int32
 		var atRun atomic.Int64
@@ -379,7 +382,6 @@ func TestTheControlDatabasePathDefersUnitsAfterItsConnectionWorked(t *testing.T)
 			// fan-out database's series beside the control's, and the counts
 			// below are about the control database's own attempt.
 			includeDatabases: dbselect.Of([]string{controlName}),
-			lastSuccess:      store,
 			instance:         &instance{dsn: dsn, name: "live"},
 		}
 		published := publishedByFamilyAndReason(func(ch chan<- prometheus.Metric) {
@@ -396,17 +398,41 @@ func TestTheControlDatabasePathDefersUnitsAfterItsConnectionWorked(t *testing.T)
 		t.Fatalf("the healthy run did not report the control connection as up: %v", healthy)
 	}
 
+	// The earlier boundary has to be reachable too, and it has its own
+	// assertions. Finding it first is also what shows the predicate below is
+	// choosing between two real outcomes rather than taking the only one there
+	// is.
+	earlier := int64(-1)
+	for n := int64(1); n <= atRun.Load()+8; n++ {
+		p, ran, _ := run(n)
+		if p[controlUp].value == 1 && ran.Load() == 0 && p[attempted].value == 0 {
+			earlier = n
+			if p[deferredCount].value != 1 {
+				t.Errorf("the baseline connection worked and no local attempt started, and %v databases are deferred, want 1: %v",
+					p[deferredCount].value, p)
+			}
+			if _, found := p["pg_collector_database_error/"+controlName+"/"+dbselect.ReasonDeadline]; found {
+				t.Error("nothing was attempted and the database reports an incomplete attempt")
+			}
+			break
+		}
+	}
+	if earlier < 0 {
+		t.Fatalf("the baseline connection and a database never attempted is not reachable, searching up to %d context reads", atRun.Load()+8)
+	}
+	t.Logf("the earlier boundary, a baseline connection whose local turn never started, is at context read %d", earlier)
+
 	var published map[string]MetricResult
 	boundary := int64(-1)
 	for n := int64(1); n <= atRun.Load()+8; n++ {
 		p, ran, _ := run(n)
-		if p[controlUp].value == 1 && ran.Load() == 0 {
+		if p[controlUp].value == 1 && ran.Load() == 0 && p[attempted].value == 1 {
 			published, boundary = p, n
 			break
 		}
 	}
 	if boundary < 0 {
-		t.Fatalf("no boundary between a control connection that opened and a collector that started, searching up to %d context reads", atRun.Load()+8)
+		t.Fatalf("no boundary between a local connection that opened and a collector that started, searching up to %d context reads", atRun.Load()+8)
 	}
 	t.Logf("the scrape ends at context read %d, after the control connection is open and before its collectors start", boundary)
 	if published["pg_collector_database_error/"+controlName+"/"+dbselect.ReasonDeadline].value != 1 {
@@ -447,4 +473,221 @@ func publishedByFamilyAndReason(emit func(ch chan<- prometheus.Metric)) map[stri
 		out[familyName(m)+"/"+r.labels["datname"]+"/"+r.labels["reason"]] = r
 	}
 	return out
+}
+
+// orderRecordingCollector records which database each run was against, in the
+// order the runs happened.
+type orderRecordingCollector struct {
+	mu    *sync.Mutex
+	order *[]string
+}
+
+func (c orderRecordingCollector) Update(ctx context.Context, inst *instance, ch chan<- prometheus.Metric) error {
+	var name string
+	if err := inst.getDB().QueryRowContext(ctx, "SELECT current_database()").Scan(&name); err != nil {
+		return err
+	}
+	c.mu.Lock()
+	*c.order = append(*c.order, name)
+	c.mu.Unlock()
+	return nil
+}
+
+// TestCollectOffersADifferentDatabaseFirstEachScrape goes through Collect, so
+// it fails if the engine takes its selected set in the order discovery returned
+// rather than the order the schedule says.
+//
+// One worker, so the fan-out is serial and the first database to run is the
+// first one offered an attempt. The budget is generous, because what is being
+// measured is the order of offers and not what fits.
+//
+// The configured connection database is in the selection, which is the point:
+// its local collectors used to run before any other database was offered one,
+// so it came first on every scrape whatever the rest were doing.
+func TestCollectOffersADifferentDatabaseFirstEachScrape(t *testing.T) {
+	dsn := liveDSN(t)
+	collectorScopes["stat_fixture_order"] = scopeDatabase
+	t.Cleanup(func() { delete(collectorScopes, "stat_fixture_order") })
+
+	// Three databases including the configured one, with one name sorting
+	// before it and one after. Names that all sort after the configured
+	// database are the arrangement that missed the real failure: a rule
+	// choosing the first name after the one chosen last skips a database whose
+	// name comes before the configured one, and a fixture with no such database
+	// cannot see it.
+	admin, err := newInstance(dsn)
+	if err != nil {
+		t.Fatalf("building the admin instance: %s", err)
+	}
+	if err := admin.setup(context.Background()); err != nil {
+		t.Fatalf("connecting: %s", err)
+	}
+	t.Cleanup(func() { admin.Close() })
+	for _, name := range []string{"a_review_order", "z_review_order"} {
+		if _, err := admin.getDB().Exec("CREATE DATABASE " + name); err != nil {
+			t.Skipf("cannot create %s, so this server cannot stage the case: %s", name, err)
+		}
+		t.Cleanup(func() {
+			_, _ = admin.getDB().Exec("DROP DATABASE IF EXISTS " + name + " WITH (FORCE)")
+		})
+	}
+
+	store := rotation.New()
+	selected := []string{controlName, "a_review_order", "z_review_order"}
+
+	firstOf := make([]string, 0, len(selected))
+	for scrape := 0; scrape < len(selected); scrape++ {
+		var mu sync.Mutex
+		order := []string{}
+		local := map[string]Collector{"stat_fixture_order": orderRecordingCollector{mu: &mu, order: &order}}
+
+		ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+		p := PostgresCollector{
+			Collectors:       local,
+			logger:           log.NewNopLogger(),
+			ctx:              ctx,
+			connSema:         semaphore.NewWeighted(1),
+			dbWorkers:        1,
+			includeDatabases: dbselect.Of(selected),
+			rotation:         store,
+			instance:         &instance{dsn: dsn, name: "live"},
+		}
+
+		ch := make(chan prometheus.Metric, 1<<16)
+		p.Collect(ch)
+		close(ch)
+		for range ch {
+		}
+		cancel()
+
+		mu.Lock()
+		got := append([]string(nil), order...)
+		mu.Unlock()
+
+		// The premise. Without every selected database running, the first one
+		// is not evidence about an order.
+		if len(got) != len(selected) {
+			t.Fatalf("scrape %d ran on %v, want all %d selected databases", scrape, got, len(selected))
+		}
+		firstOf = append(firstOf, got[0])
+	}
+
+	seen := map[string]bool{}
+	for _, name := range firstOf {
+		if seen[name] {
+			t.Errorf("the databases offered the first attempt were %v, want a different one each scrape", firstOf)
+			break
+		}
+		seen[name] = true
+	}
+}
+
+// TestAnUnsupportedCollectorLeavesItsDatabaseUncovered is the database-scoped
+// half of Pep's decision, through the real path against a server.
+//
+// The connection works and the other collector runs, so the database was
+// attempted. One selected collector cannot run here, so the database is not
+// covered, and it is not failed either, because nothing is wrong with it.
+func TestAnUnsupportedCollectorLeavesItsDatabaseUncovered(t *testing.T) {
+	dsn := liveDSN(t)
+	for _, name := range []string{"stat_fixture_live", "stat_fixture_unsupported"} {
+		collectorScopes[name] = scopeDatabase
+		t.Cleanup(func() { delete(collectorScopes, name) })
+	}
+
+	var ran atomic.Int32
+	local := map[string]Collector{
+		"stat_fixture_live":        queryingCollector{ran: &ran},
+		"stat_fixture_unsupported": fixedCollector{err: Unsupported(UnsupportedVersion)},
+	}
+	target := dbTarget{datname: "postgres", dsn: dsn}
+
+	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+	t.Cleanup(cancel)
+	p := PostgresCollector{
+		Collectors: local,
+		logger:     log.NewNopLogger(),
+		ctx:        ctx,
+		connSema:   semaphore.NewWeighted(2),
+		dbWorkers:  2,
+		instance:   &instance{dsn: dsn, name: "live"},
+	}
+
+	var outcome databaseOutcome
+	published := publishedByFamilyAndReason(func(ch chan<- prometheus.Metric) {
+		outcome = p.collectDatabase(ch, target, local, "live")
+	})
+
+	if outcome != outcomeUnsupported {
+		t.Errorf("the database came to %v, want unsupported", outcome)
+	}
+	if ran.Load() != 1 {
+		t.Errorf("the supported collector ran %d times, want 1", ran.Load())
+	}
+	if _, found := published["pg_scrape_collector_unsupported/postgres/"+UnsupportedVersion]; !found {
+		t.Errorf("nothing named the unsupported collector: %v", published)
+	}
+	if up := published["pg_collector_database_up/postgres/"]; up.value != 1 {
+		t.Errorf("database_up is %v, want 1: the connection worked", up.value)
+	}
+	if _, found := published["pg_collector_database_error/postgres/"+dbselect.ReasonScrape]; found {
+		t.Error("a database with nothing wrong reported a collector failure")
+	}
+}
+
+// TestAClusterCollectorThatCannotRunDoesNotTouchDatabaseCoverage is round
+// 336's case. stat_io is cluster-scoped, so on PostgreSQL 15 it reports its
+// own status and has no database to leave uncovered.
+func TestAClusterCollectorThatCannotRunDoesNotTouchDatabaseCoverage(t *testing.T) {
+	dsn := liveDSN(t)
+	collectorScopes["stat_fixture_cluster"] = scopeCluster
+	collectorScopes["stat_fixture_live"] = scopeDatabase
+	t.Cleanup(func() {
+		delete(collectorScopes, "stat_fixture_cluster")
+		delete(collectorScopes, "stat_fixture_live")
+	})
+
+	var ran atomic.Int32
+	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+	t.Cleanup(cancel)
+	p := PostgresCollector{
+		Collectors: map[string]Collector{
+			"stat_fixture_cluster": fixedCollector{err: Unsupported(UnsupportedVersion)},
+			"stat_fixture_live":    queryingCollector{ran: &ran},
+		},
+		logger:    log.NewNopLogger(),
+		ctx:       ctx,
+		connSema:  semaphore.NewWeighted(4),
+		dbWorkers: 2,
+		instance:  &instance{dsn: dsn, name: "live"},
+	}
+
+	published := publishedByFamilyAndReason(func(ch chan<- prometheus.Metric) {
+		p.Collect(ch)
+	})
+
+	// Its own status, with no database on it.
+	got, found := published["pg_scrape_collector_unsupported//"+UnsupportedVersion]
+	if !found {
+		t.Fatalf("the cluster collector did not report that it cannot run: %v", published)
+	}
+	if got.labels["datname"] != "" {
+		t.Errorf("datname is %q, want empty for a cluster collector", got.labels["datname"])
+	}
+
+	// And no effect on the database counts. The series has to be there to
+	// read: an absent gauge reads as the zero value, so a check for zero
+	// alone would pass whether the count is right or the metric is missing.
+	count, found := published["pg_collector_databases_unsupported//"]
+	if !found {
+		t.Fatalf("databases_unsupported was not published at all: %v", published)
+	}
+	if count.value != 0 {
+		t.Errorf("databases_unsupported is %v, want 0: a cluster collector has no database to leave uncovered", count.value)
+	}
+	scraped := published["pg_collector_databases_scraped//"].value
+	attempted := published["pg_collector_databases_attempted//"].value
+	if scraped != attempted || attempted == 0 {
+		t.Errorf("scraped %v of %v attempted, want every attempted database covered", scraped, attempted)
+	}
 }

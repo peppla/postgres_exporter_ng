@@ -27,9 +27,9 @@ import (
 	"github.com/go-kit/log"
 	"github.com/go-kit/log/level"
 	"github.com/percona/postgres_exporter/config"
-	"github.com/percona/postgres_exporter/internal/lastsuccess"
 	"github.com/percona/postgres_exporter/internal/pgclamp"
 	"github.com/percona/postgres_exporter/internal/querycache"
+	"github.com/percona/postgres_exporter/internal/slots"
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/prometheus/client_golang/prometheus/collectors"
 	vc "github.com/prometheus/client_golang/prometheus/collectors/version"
@@ -219,10 +219,22 @@ func main() {
 	// One cache for the process, so a result a query file asked to keep
 	// survives the request that collected it.
 	queryCache := querycache.New()
-	// When each database was last collected without error, which no single
-	// scrape can answer.
-	lastSuccess := lastsuccess.New()
-	http.Handle(*metricsPath, Handler(logger, dsns, connSema, globalCollectors, limits, collectionGate, queryCache, lastSuccess,
+	// What no single scrape can answer: when each database was last collected
+	// without error, and where the last scrape of a profile got to.
+	state, err := resolveState(c.GetConfig())
+	if err != nil {
+		level.Error(logger).Log("msg", "Invalid state limits", "err", err.Error())
+		os.Exit(1)
+	}
+	if state == (slots.Limits{}) {
+		level.Info(logger).Log("msg", "No state limits configured, so no collection profile or probe connection is refused and none is released")
+	} else {
+		level.Info(logger).Log("msg", "State limits", "profiles", state.Profiles,
+			"probe_connections", state.Contexts, "idle", state.Idle)
+	}
+
+	stores := NewStoresWithLimits(state)
+	http.Handle(*metricsPath, Handler(logger, dsns, connSema, globalCollectors, limits, collectionGate, queryCache, stores,
 		excludeSelection, includeSelection))
 
 	if *metricsPath != "/" && *metricsPath != "" {
@@ -245,7 +257,7 @@ func main() {
 		http.Handle("/", landingPage)
 	}
 
-	http.HandleFunc("/probe", handleProbe(logger, excludedDatabases, connSema, limits, collectionGate))
+	http.HandleFunc("/probe", handleProbe(logger, excludedDatabases, connSema, limits, collectionGate, stores))
 
 	level.Info(logger).Log("msg", "Listening on address", "address", *webConfig.WebListenAddresses)
 	// A backstop under the per-request write deadline. A handler sets its own

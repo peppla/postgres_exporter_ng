@@ -32,26 +32,38 @@ import (
 
 	"github.com/percona/postgres_exporter/config"
 	"github.com/percona/postgres_exporter/internal/dbselect"
+	"github.com/percona/postgres_exporter/internal/targetid"
 )
 
-// catalogQuery lists the databases this role may connect to, including the one
-// the connection is on, which is flagged.
+// catalogQuery lists every database the server has, says which one the
+// connection is on, and says which of them this role may collect from.
 //
 // Returning the connection's own database rather than excluding it is what
-// lets every target be named without a second round trip. "Connectable" here
-// is a catalog property: datallowconn, not a template, and the role holding
-// CONNECT. A database that later fails to answer is still part of this set and
-// is reported as a failure rather than dropped from it.
-const catalogQuery = `SELECT datname, datname = current_database() AS is_current
-	FROM pg_database
-	WHERE datallowconn = true
-	  AND datistemplate = false
-	  AND has_database_privilege(current_user, datname, 'connect')`
+// lets every target be named without a second round trip.
+//
+// Eligibility is a column rather than a WHERE clause, so that one read answers
+// two questions that look the same and are not. Which databases may be
+// collected from is datallowconn, not a template, and the role holding
+// CONNECT. Which databases exist is all of them. A filtered read cannot
+// authorise forgetting a database, because a database that lost CONNECT is
+// missing from it for a reason that has nothing to do with existing, and
+// removing its history on that basis would throw away the record at the moment
+// it explains something.
+//
+// A database that later fails to answer is still eligible and is reported as a
+// failure rather than dropped.
+const catalogQuery = `SELECT datname, datname = current_database() AS is_current,
+	       datallowconn AND NOT datistemplate
+	         AND has_database_privilege(current_user, datname, 'connect') AS eligible
+	FROM pg_database`
 
 // dbTarget is one database the collectors will run against.
 type dbTarget struct {
 	datname string
 	dsn     string
+	// target is the identity of this database's connection, which is what its
+	// records are keyed by.
+	target string
 	// control marks the database the configured connection is on. Its
 	// connection is the one cluster-wide collectors use, so it is opened
 	// whether or not it is in the selected set.
@@ -61,6 +73,16 @@ type dbTarget struct {
 	// control database from database-local collection does not stop its
 	// connection being used for cluster metrics.
 	skipDatabaseLocal bool
+
+	// baselineConnected marks a target this scrape has already connected to
+	// once, for the cluster-wide work and the catalogue read. Only the
+	// configured connection database is ever marked.
+	//
+	// It exists so a deferral does not contradict an observation. The
+	// connection to this database was made and it worked. If its own turn for
+	// database-local work never comes, saying it could not be reached would
+	// publish an assertion against something already seen.
+	baselineConnected bool
 }
 
 // dbSelection is what one pass over the catalog decided.
@@ -172,7 +194,8 @@ func selectDatabases(ctx context.Context, inst *instance, exclude, include dbsel
 			sel.ok = false
 			continue
 		}
-		sel.targets = append(sel.targets, dbTarget{datname: name, dsn: dsn})
+		id, _ := targetid.ID(dsn)
+		sel.targets = append(sel.targets, dbTarget{datname: name, dsn: dsn, target: id})
 	}
 
 	return sel, nil
@@ -193,9 +216,12 @@ func readCatalog(ctx context.Context, inst *instance) (names []string, control s
 
 	for rows.Next() {
 		var name string
-		var current bool
-		if err := rows.Scan(&name, &current); err != nil {
+		var current, eligible bool
+		if err := rows.Scan(&name, &current, &eligible); err != nil {
 			return nil, "", fmt.Errorf("reading databases: %w", err)
+		}
+		if !eligible {
+			continue
 		}
 		if current {
 			control = name
