@@ -61,7 +61,7 @@ func metricsHandlerFor(t *testing.T, dsn string, l slots.Limits) (http.Handler, 
 	t.Helper()
 	enableDefaultCollectors(t)
 	limits := budget.Defaults()
-	stores := NewStoresWithLimits(l, []string{dsn})
+	stores := NewStoresWithLimits(l)
 	h := Handler(log.NewNopLogger(), []string{dsn},
 		semaphore.NewWeighted(limits.Connections), map[string]prometheus.Collector{},
 		limits, NewCollectionGate(limits), querycache.New(), stores,
@@ -137,14 +137,14 @@ func TestAProbeOfAServerThatAnsweredKeepsItsSlot(t *testing.T) {
 	dsn := liveDSN(t)
 	h, stores := probeHandler(t, slots.Limits{})
 
-	if code := probe(t, h, dsn); code != http.StatusOK {
+	if code := probeStatus(t, h, dsn); code != http.StatusOK {
 		t.Fatalf("the probe was answered %d, want 200", code)
 	}
 
 	if held := stores.Slots.Held(slots.Context); held != 1 {
 		t.Errorf("%d connection slots held after a probe that reached the server, want 1", held)
 	}
-	if kept := stores.Rotation.Len(); kept == 0 {
+	if kept := stores.ProbeRotation.Len(); kept == 0 {
 		t.Error("no schedule was kept after a probe that reached the server")
 	}
 }

@@ -21,6 +21,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"testing"
 	"time"
 
@@ -38,22 +39,29 @@ func probeHandler(t *testing.T, l slots.Limits) (http.HandlerFunc, Stores) {
 	t.Helper()
 	enableDefaultCollectors(t)
 	limits := budget.Defaults()
-	stores := NewStoresWithLimits(l, nil)
+	stores := NewStoresWithLimits(l)
 	h := handleProbe(log.NewNopLogger(), nil,
 		semaphore.NewWeighted(limits.Connections), limits,
 		semaphore.NewWeighted(limits.ConcurrentRequests), stores)
 	return h, stores
 }
 
-// probe sends one probe request and returns its status.
+// probeStatus sends one probe request and returns its status.
+//
+// Named apart from the probe helper the configured-schedule cases use, which
+// builds its own handler and asserts the answer. These cases want the status
+// back, because one of them is about the answer being 200 with the target
+// down.
 //
 // The addresses are on the loopback interface at a port nothing listens on,
 // so the connection is refused at once rather than waiting out a timeout.
 // Refused and unroutable are the same thing here: no server was reached.
-func probe(t *testing.T, h http.HandlerFunc, target string) int {
+func probeStatus(t *testing.T, h http.HandlerFunc, target string) int {
 	t.Helper()
+	q := url.Values{}
+	q.Set("target", target)
 	rec := httptest.NewRecorder()
-	h(rec, httptest.NewRequest(http.MethodGet, "/probe?target="+target, nil))
+	h(rec, httptest.NewRequest(http.MethodGet, "/probe?"+q.Encode(), nil))
 	return rec.Code
 }
 
@@ -98,7 +106,7 @@ func TestProbesThatReachedNoServerKeepNothing(t *testing.T) {
 
 	const targets = 5
 	for i := 1; i <= targets; i++ {
-		if code := probe(t, h, unreachableTarget(i)); code != http.StatusOK {
+		if code := probeStatus(t, h, unreachableTarget(i)); code != http.StatusOK {
 			t.Fatalf("the probe of target %d was answered %d, want 200", i, code)
 		}
 	}
@@ -106,9 +114,9 @@ func TestProbesThatReachedNoServerKeepNothing(t *testing.T) {
 	if held := stores.Slots.Held(slots.Context); held != 0 {
 		t.Errorf("%d connection slots held after %d probes that reached no server", held, targets)
 	}
-	if kept := stores.Rotation.Len(); kept != 0 {
+	if kept := stores.ProbeRotation.Len(); kept != 0 {
 		t.Errorf("%d schedules kept after %d probes that reached no server: %v",
-			kept, targets, stores.Rotation.Keys())
+			kept, targets, stores.ProbeRotation.Keys())
 	}
 }
 
@@ -121,7 +129,7 @@ func TestAProbeThatReachedNoServerStillAnswers(t *testing.T) {
 	h, _ := probeHandler(t, slots.Limits{Contexts: 1, Idle: time.Hour})
 
 	for i := 1; i <= 3; i++ {
-		if code := probe(t, h, unreachableTarget(i)); code != http.StatusOK {
+		if code := probeStatus(t, h, unreachableTarget(i)); code != http.StatusOK {
 			t.Errorf("the probe of target %d was answered %d, want 200", i, code)
 		}
 	}
@@ -148,7 +156,7 @@ func TestATargetThatAnsweredBeforeKeepsItsPlace(t *testing.T) {
 	}
 	established(slots.Reached)
 
-	if code := probe(t, h, target); code != http.StatusOK {
+	if code := probeStatus(t, h, target); code != http.StatusOK {
 		t.Fatalf("the probe was answered %d, want 200", code)
 	}
 
@@ -236,10 +244,10 @@ func TestTwoProbesThatBothReachedNoServerLeaveNothing(t *testing.T) {
 		t.Fatal("the overlapping request's admission was refused")
 	}
 
-	if code := probe(t, h, target); code != http.StatusOK {
+	if code := probeStatus(t, h, target); code != http.StatusOK {
 		t.Fatalf("the probe was answered %d, want 200", code)
 	}
-	if made := stores.Rotation.Len(); made == 0 {
+	if made := stores.ProbeRotation.Len(); made == 0 {
 		t.Fatal("the probe left no schedule at all, so this case has nothing to take back")
 	}
 	if !stores.Slots.Holds(key) {
@@ -252,8 +260,8 @@ func TestTwoProbesThatBothReachedNoServerLeaveNothing(t *testing.T) {
 	if stores.Slots.Holds(key) {
 		t.Error("the connection slot is still held after both requests reached no server")
 	}
-	if kept := stores.Rotation.Len(); kept != 0 {
-		t.Errorf("%d schedules kept after both requests reached no server: %v", kept, stores.Rotation.Keys())
+	if kept := stores.ProbeRotation.Len(); kept != 0 {
+		t.Errorf("%d schedules kept after both requests reached no server: %v", kept, stores.ProbeRotation.Keys())
 	}
 }
 
@@ -275,7 +283,7 @@ func TestAProbeThatReachedNothingLeavesAnOverlappingSuccessAlone(t *testing.T) {
 		t.Fatal("the overlapping request's admission was refused")
 	}
 
-	if code := probe(t, h, target); code != http.StatusOK {
+	if code := probeStatus(t, h, target); code != http.StatusOK {
 		t.Fatalf("the probe was answered %d, want 200", code)
 	}
 
@@ -286,7 +294,7 @@ func TestAProbeThatReachedNothingLeavesAnOverlappingSuccessAlone(t *testing.T) {
 	if !stores.Slots.Holds(key) {
 		t.Error("the connection slot went even though an overlapping request reached the server")
 	}
-	if kept := stores.Rotation.Len(); kept == 0 {
+	if kept := stores.ProbeRotation.Len(); kept == 0 {
 		t.Error("the schedules went even though an overlapping request reached the server")
 	}
 }

@@ -209,11 +209,11 @@ database on every request.
 A request that reaches no server takes its place back on the way out, so these
 numbers bound targets something has actually connected to. A probe of an
 address with no server on it still answers 200 and still reports the target
-down, which is what a probe endpoint is for, but nothing is kept about it. The
-line is the connection and not the collection: a collector that fails on a
-server the exporter reached is an ordinary failure, and that scrape keeps its
-place so the next one carries on round the database list rather than starting
-it again.
+down, which is what a probe endpoint is for, but nothing is kept about it. A
+connection that never opened is handled differently from a collector that
+failed. A collector failing on a server the exporter reached is an ordinary
+failure, and that scrape keeps its place so the next one carries on round the
+database list rather than starting it again.
 
 A place goes back when the last request holding it leaves and nothing has ever
 connected under it. Two scrapes that fail on one new target at the same moment

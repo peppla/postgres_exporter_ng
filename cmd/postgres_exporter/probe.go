@@ -155,7 +155,11 @@ func handleProbe(logger log.Logger, excludeDatabases []string, connSema *semapho
 			// which is no rotation at all, and discovery here can offer
 			// several databases, so its selected set had the same database
 			// offered the first attempt every time.
-			WithRotation(stores.Rotation),
+			//
+			// The probe store, not the configured one. These schedules last
+			// as long as this target keeps being probed, and the slot taken
+			// above is what says when that stops.
+			WithRotation(stores.ProbeRotation),
 		}
 
 		// Both engines on this endpoint open through the same clamping
