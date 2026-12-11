@@ -1,5 +1,14 @@
 ## [Unreleased]
 
+* [BUGFIX] A probe of a connection the exporter is also configured with no
+  longer takes that connection's database schedules when the probe stops being
+  asked for. The query engine names every configured seed in each of its
+  schedule keys, so one probe identity matching one seed reached every
+  query-engine schedule the process had and removed the lot, and the next
+  scrape started its database rotation again from the head of the cycle. The
+  probe's slot still goes back when it goes quiet, so the capacity
+  `state.probe_connections` sets is unaffected. Only reachable where `state.idle`
+  is set, since nothing is released without it.
 * [CHANGE] A collector the scrape never started on a database it did reach is
   reported as a deferral rather than as a collector that failed. It publishes
   `pg_scrape_collector_deferred` with `reason="scrape_deadline"` or

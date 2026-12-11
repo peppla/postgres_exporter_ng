@@ -23,6 +23,7 @@ import (
 	"github.com/percona/postgres_exporter/internal/querycache"
 	"github.com/percona/postgres_exporter/internal/rotation"
 	"github.com/percona/postgres_exporter/internal/slots"
+	"github.com/percona/postgres_exporter/internal/targetid"
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/prometheus/client_golang/prometheus/promhttp"
 	"golang.org/x/sync/semaphore"
@@ -83,14 +84,33 @@ func NewStores() Stores {
 	return NewStoresWithLimits(slots.Limits{}, nil)
 }
 
-// NewStoresWithLimits builds it with the admission limits set.
+// NewStoresWithLimits builds it with the admission limits set, and with the
+// connections this process is configured with.
 //
 // Releasing a slot drops the schedules that name alone was keeping. A profile
 // is an engine and a selection, and a connection context is one connection, so
 // what goes is the waiting lists keyed by it. Nothing else is held per profile
 // or per probe connection.
-func NewStoresWithLimits(l slots.Limits, _ []string) Stores {
+//
+// configured is every connection string the exporter was started with. A probe
+// may name one of them, and then the probe and the configuration are two
+// claims on one identity. The probe's claim expires and the configuration's
+// does not, so what the probe holds is a slot and nothing else.
+func NewStoresWithLimits(l slots.Limits, configured []string) Stores {
 	s := Stores{Rotation: rotation.New()}
+
+	// The identities the configuration keeps alive, which no release may take
+	// a schedule away from.
+	//
+	// The query engine names every configured seed in one schedule key, so
+	// without this one probe identity matching one seed matched every
+	// query-engine key this process has and took the lot: which seed goes
+	// first, and the database list behind each of them.
+	permanent := make(map[string]struct{}, len(configured))
+	for _, dsn := range configured {
+		id, _ := targetid.ID(dsn)
+		permanent[id] = struct{}{}
+	}
 
 	s.Slots = slots.New(l, func(k slots.Key, _ map[slots.Key]struct{}) {
 		switch k.Kind {
@@ -104,6 +124,12 @@ func NewStoresWithLimits(l slots.Limits, _ []string) Stores {
 					"engine", engine, "schedules", schedules)
 			}
 		case slots.Context:
+			if _, forever := permanent[k.Name]; forever {
+				// A probe of a connection this process is configured with.
+				// The slot goes and the schedules stay, because the
+				// configuration is what keeps them and that did not expire.
+				return
+			}
 			if schedules := s.Rotation.ForgetContext(k.Name); schedules > 0 {
 				level.Info(logger).Log("msg", "Released a probe connection that stopped being probed",
 					"target", k.Name, "schedules", schedules)
