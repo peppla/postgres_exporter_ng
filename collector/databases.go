@@ -104,10 +104,6 @@ type dbSelection struct {
 	// total it would otherwise report is 1, which looks exactly like a
 	// one-database server.
 	catalogRead bool
-	// inventory is every database the server reported, eligible or not, and
-	// is set only when the read completed. It is what authorises forgetting a
-	// database, and only a complete unfiltered read can.
-	inventory []string
 }
 
 // selectDatabases reads the catalog over the control connection and applies
@@ -169,7 +165,7 @@ func selectDatabases(ctx context.Context, inst *instance, exclude, include dbsel
 		return sel, err
 	}
 
-	names, inventory, catalogControl, err := readCatalog(ctx, inst)
+	names, catalogControl, err := readCatalog(ctx, inst)
 	if err != nil {
 		return alone(err)
 	}
@@ -177,7 +173,7 @@ func selectDatabases(ctx context.Context, inst *instance, exclude, include dbsel
 		controlName = catalogControl
 	}
 
-	sel := dbSelection{ok: true, catalogRead: true, discovered: len(names), inventory: inventory}
+	sel := dbSelection{ok: true, catalogRead: true, discovered: len(names)}
 	if catalogControl != "" {
 		sel.discovered++
 	}
@@ -211,10 +207,10 @@ func selectDatabases(ctx context.Context, inst *instance, exclude, include dbsel
 // The server's answer is preferred over the name parsed from the DSN, because
 // a connection string need not carry a database at all: libpq then falls back
 // to the user name, and the catalog knows what that resolved to.
-func readCatalog(ctx context.Context, inst *instance) (names, inventory []string, control string, err error) {
+func readCatalog(ctx context.Context, inst *instance) (names []string, control string, err error) {
 	rows, err := inst.getDB().QueryContext(ctx, catalogQuery)
 	if err != nil {
-		return nil, nil, "", fmt.Errorf("listing databases: %w", err)
+		return nil, "", fmt.Errorf("listing databases: %w", err)
 	}
 	defer rows.Close() // nolint: errcheck
 
@@ -222,11 +218,8 @@ func readCatalog(ctx context.Context, inst *instance) (names, inventory []string
 		var name string
 		var current, eligible bool
 		if err := rows.Scan(&name, &current, &eligible); err != nil {
-			return nil, nil, "", fmt.Errorf("reading databases: %w", err)
+			return nil, "", fmt.Errorf("reading databases: %w", err)
 		}
-		// Every database the server has, templates and unreachable ones
-		// included. This is the half that says what exists.
-		inventory = append(inventory, name)
 		if !eligible {
 			continue
 		}
@@ -237,9 +230,9 @@ func readCatalog(ctx context.Context, inst *instance) (names, inventory []string
 		names = append(names, name)
 	}
 	if err := rows.Err(); err != nil {
-		return nil, nil, "", fmt.Errorf("reading databases: %w", err)
+		return nil, "", fmt.Errorf("reading databases: %w", err)
 	}
-	return names, inventory, control, nil
+	return names, control, nil
 }
 
 // controlTarget returns the target for the configured connection, which is
