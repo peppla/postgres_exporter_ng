@@ -16,6 +16,7 @@ package collector
 import (
 	"context"
 	"sync"
+	"sync/atomic"
 
 	"github.com/go-kit/log"
 	"github.com/go-kit/log/level"
@@ -30,6 +31,25 @@ type ProbeCollector struct {
 	instance   *instance
 	connSema   *semaphore.Weighted
 	ctx        context.Context
+
+	// reached records that a connection to the probed server was opened. One
+	// of these is built per request, so it answers for the request.
+	//
+	// Not a pointer, unlike the collector engine's. This struct is only ever
+	// used through the pointer its constructor returns, so there is no copy
+	// of it for an atomic to be unsafe in.
+	reached atomic.Bool
+}
+
+// ReachedServer says whether this collector opened a connection to the server
+// it was asked to probe.
+//
+// A probe of a server that does not answer is still a successful probe and
+// still reports the target as down, so the response says nothing about this.
+// What it decides is whether the request learned anything worth remembering
+// about the target it named.
+func (pc *ProbeCollector) ReachedServer() bool {
+	return pc.reached.Load()
 }
 
 // NewProbeCollector builds the collector behind the probe endpoint.
@@ -98,6 +118,9 @@ func (pc *ProbeCollector) Collect(ch chan<- prometheus.Metric) {
 		level.Error(pc.logger).Log("msg", "Error opening connection to database", "err", err)
 		return
 	}
+	// The server answered. A collector that fails after this is an ordinary
+	// failure on a server we reached, which is not the case this records.
+	pc.reached.Store(true)
 	defer pc.instance.Close()
 
 	wg := sync.WaitGroup{}

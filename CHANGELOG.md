@@ -1,5 +1,21 @@
 ## [Unreleased]
 
+* [BUGFIX] A request that reaches no server no longer leaves a profile slot or
+  a probe connection slot behind, and the schedules behind that slot go with
+  it. The `/probe` endpoint takes its slot from whatever target the request
+  names, before any SQL runs, and minted a schedule before anything connected,
+  and neither was given back when the connection failed. Twenty probes at
+  addresses with no server on them left twenty slots and twenty schedules. With
+  no `state` section configured, which is the default, nothing is ever released
+  either, so what those requests reserved stayed for the life of the process.
+  A connection that never opened is handled differently from a collector that
+  failed. A collector failing on a server the exporter reached is an ordinary
+  failure, and that scrape keeps its place in the rotation. A slot goes back
+  when the last request holding it leaves and no request has ever opened a
+  connection under it, so two scrapes failing on one new target at the same
+  time still leave nothing between them, while a server that answered earlier
+  and is unreachable now keeps its place and is released by `idle` as before.
+  The probe still answers 200 with the target down, which is unchanged.
 * [BUGFIX] A probe of a connection the exporter is also configured with no
   longer takes that connection's database schedules when the probe stops being
   asked for. The query engine names every configured seed in each of its

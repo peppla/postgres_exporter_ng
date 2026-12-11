@@ -103,7 +103,8 @@ func handleProbe(logger log.Logger, excludeDatabases []string, connSema *semapho
 		// string, so two spellings of one connection are one slot and a
 		// connection string does not end up in a map key.
 		id, _ := targetid.ID(dsn.GetConnectionString())
-		held, refused, admitted := stores.Slots.Admit(slots.Key{Kind: slots.Context, Name: id})
+		key := slots.Key{Kind: slots.Context, Name: id}
+		held, refused, admitted := stores.Slots.Admit(key)
 		if !admitted {
 			contextsRejected.Inc()
 			level.Warn(logger).Log("msg", "Refused a probe connection", "target", loggableTarget(target))
@@ -111,7 +112,25 @@ func handleProbe(logger log.Logger, excludeDatabases []string, connSema *semapho
 				http.StatusServiceUnavailable)
 			return
 		}
-		defer held()
+
+		// What this request reserved, and how to ask afterwards whether it was
+		// about a server anybody reached. The collectors below fill in the
+		// answer. Until they do it is no, which is the way round that leaves
+		// nothing behind when the request stops early.
+		//
+		// The target of a probe comes from the request, so an address nobody
+		// is running a server on is a target this endpoint will mint a slot
+		// and a schedule for. The probe still answers 200 with the target
+		// down, which is right, but there is nothing to remember about a
+		// server nobody connected to.
+		probe := reservation{needs: []slots.Key{key}}
+		// The hold goes back with this request's outcome, and a connection no
+		// request ever reached a server on goes with it. In a closure, so the
+		// outcome is read when the request ends rather than captured here,
+		// where it is always no.
+		defer func() { held(probe.outcome()) }()
+		// Registered after the release, so it runs before it. A connection
+		// this request is still using is not swept while it is using it.
 		defer stores.Slots.Sweep()
 
 		// Redacted, because this label is attached to every line this request
@@ -163,6 +182,18 @@ func handleProbe(logger log.Logger, excludeDatabases []string, connSema *semapho
 
 		// Cleanup underlying connections to prevent connection leaks
 		defer pc.Close()
+
+		// The probe collector's connection is the answer, and the query
+		// engine running on the same registry is not asked.
+		//
+		// Nothing can make the two disagree except a flap between their two
+		// attempts, and in that case saying no costs little: a slot only goes
+		// when no request that has ever held it reached the server, so the
+		// schedule behind it holds nothing an earlier scrape put there, and
+		// the next probe of this target builds it again. A target some
+		// request did reach is never taken back by this one, whichever engine
+		// failed.
+		probe.reached = pc.ReachedServer
 
 		// TODO(@sysadmind): Remove the registry.MustRegister() call below and instead handle the collection here. That will allow
 		// for the passing of context, handling of timeouts, and more control over the collection.

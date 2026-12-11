@@ -113,6 +113,25 @@ func probe(t *testing.T, stores Stores, target string) {
 	}
 }
 
+// reachedEarlier says that something connected to this target before.
+//
+// A slot no request ever reached a server under goes back as soon as the last
+// request holding it leaves, so a probe of an address with no server on it
+// takes its own schedules with it there and then. These cases are about the
+// other way those schedules go, which is the target being left alone for
+// longer than the window. That needs a target something reached, and a unit
+// test has no server to reach, so the earlier request's admission is taken
+// from the store and released as one that got through.
+func reachedEarlier(t *testing.T, stores Stores, target string) {
+	t.Helper()
+	id, _ := targetid.ID(connectionStringFor(t, target))
+	release, _, ok := stores.Slots.Admit(slots.Key{Kind: slots.Context, Name: id})
+	if !ok {
+		t.Fatalf("the earlier request's admission for %s was refused", target)
+	}
+	release(slots.Reached)
+}
+
 // goQuiet moves the clock past the window and sweeps, which is what retires a
 // slot nobody has asked about.
 func goQuiet(t *testing.T, stores Stores, move func(time.Duration), idle time.Duration) {
@@ -165,6 +184,7 @@ func TestAProbeOfAConfiguredConnectionLeavesItsSchedules(t *testing.T) {
 		t.Fatalf("the seeds start with %d schedules, want 3: %v", len(configured), configured)
 	}
 
+	reachedEarlier(t, stores, nothingListensHere)
 	probe(t, stores, nothingListensHere)
 	goQuiet(t, stores, move, idle)
 
@@ -188,6 +208,7 @@ func TestAProbeLosesItsOwnSchedulesWhenItStopsBeingProbed(t *testing.T) {
 	stores, move := storesAtAFixedTime(t, idle)
 	seedSchedules(t, stores, seeds)
 
+	reachedEarlier(t, stores, nothingListensHere)
 	before := schedulesOf(stores)
 	probe(t, stores, nothingListensHere)
 	own := added(before, schedulesOf(stores))
@@ -217,6 +238,7 @@ func TestAProbeOfAnythingElseStillLosesItsSchedules(t *testing.T) {
 	stores, move := storesAtAFixedTime(t, idle)
 	seedSchedules(t, stores, []string{"host=10.0.0.1 port=5432 user=postgres dbname=postgres"})
 
+	reachedEarlier(t, stores, stranger)
 	before := schedulesOf(stores)
 	probe(t, stores, stranger)
 	own := added(before, schedulesOf(stores))
@@ -246,7 +268,12 @@ func TestAProbeOfAConfiguredConnectionStillGivesTheSlotBack(t *testing.T) {
 	stores, move := storesAtAFixedTime(t, idle)
 	seedSchedules(t, stores, seeds)
 
+	reachedEarlier(t, stores, nothingListensHere)
 	probe(t, stores, nothingListensHere)
+	if held := stores.Slots.Held(slots.Context); held != 1 {
+		t.Fatalf("%d probe connection slots before the window, so there is none here to give back", held)
+	}
+
 	goQuiet(t, stores, move, idle)
 
 	if held := stores.Slots.Held(slots.Context); held != 0 {

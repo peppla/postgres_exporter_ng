@@ -277,6 +277,41 @@ type PostgresCollector struct {
 	// the last scrape started is the one thing a new one cannot work out for
 	// itself. Nil means no rotation, so the order is the sorted one.
 	rotation *rotation.Store
+
+	// reached records that a connection to the server was opened during this
+	// collector's work. One of these is built per request, so it answers for
+	// the request and not for the process.
+	//
+	// A pointer, because this struct is passed and copied by value in several
+	// places and an atomic.Bool in it may not be. A copy shares the flag with
+	// the original, which is what a copy of one request's collector should do.
+	// Nil in a collector built as a literal rather than through the
+	// constructor, and then nothing is recorded and nothing asks.
+	reached *atomic.Bool
+}
+
+// markReached records that the server answered.
+func (p *PostgresCollector) markReached() {
+	if p.reached == nil {
+		return
+	}
+	p.reached.Store(true)
+}
+
+// ReachedServer says whether this collector opened a connection to the server
+// it was built for.
+//
+// What it is for is deciding whether the request that built it has learned
+// anything worth remembering. A request that never reached the server has
+// not, and the admission slot and the schedules behind it should go back
+// rather than describe a server nobody has spoken to.
+//
+// The control connection is what it answers about. The per-database
+// connections that follow are to the same server, so reaching the control
+// connection is reaching the server, and failing to reach it means none of
+// the rest was attempted.
+func (p *PostgresCollector) ReachedServer() bool {
+	return p.reached != nil && p.reached.Load()
 }
 
 type Option func(*PostgresCollector) error
@@ -321,7 +356,8 @@ func DatabaseScopedCollectors() []string { return scopedCollectors(scopeDatabase
 // NewPostgresCollector creates a new PostgresCollector.
 func NewPostgresCollector(logger log.Logger, excludeDatabases []string, dsn string, filters []string, options ...Option) (*PostgresCollector, error) {
 	p := &PostgresCollector{
-		logger: logger,
+		logger:  logger,
+		reached: new(atomic.Bool),
 	}
 	// Apply options to customize the collector
 	for _, o := range options {
@@ -493,6 +529,11 @@ func (p PostgresCollector) Collect(ch chan<- prometheus.Metric) {
 		p.reportControlFailure(ch, inst.name, controlName, dbselect.ReasonConnect, databaseLocal)
 		return
 	}
+	// The server answered. Recorded here rather than after the collectors run,
+	// because a collector that fails on a server we reached is an ordinary
+	// failure and the request still learned where this server's rotation had
+	// got to.
+	p.markReached()
 
 	// The catalog read is what the fan-out needs: which databases exist, and
 	// which of them configuration keeps. With no database-local collector
