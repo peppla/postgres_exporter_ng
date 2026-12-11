@@ -55,7 +55,7 @@ func handlerWithSlots(t *testing.T, l slots.Limits) (http.Handler, Stores) {
 	enableDefaultCollectors(t)
 	limits := budget.Defaults()
 	const dsn = "postgresql://u:p@127.0.0.1:1/app?sslmode=disable"
-	stores := NewStoresWithLimits(l, []string{dsn})
+	stores := NewStoresWithLimits(l)
 	h := Handler(log.NewNopLogger(), []string{dsn},
 		semaphore.NewWeighted(limits.Connections), map[string]prometheus.Collector{},
 		limits, NewCollectionGate(limits), querycache.New(), stores,
@@ -266,7 +266,7 @@ func TestWhatTheFileSaysReachesTheEndpoint(t *testing.T) {
 	enableDefaultCollectors(t)
 	limits := budget.Defaults()
 	const dsn = "postgresql://u:p@127.0.0.1:1/app?sslmode=disable"
-	stores := NewStoresWithLimits(state, []string{dsn})
+	stores := NewStoresWithLimits(state)
 	h := Handler(log.NewNopLogger(), []string{dsn},
 		semaphore.NewWeighted(limits.Connections), map[string]prometheus.Collector{},
 		limits, NewCollectionGate(limits), querycache.New(), stores,
@@ -295,7 +295,7 @@ func TestAnOmittedSectionLeavesTheEndpointAsItIs(t *testing.T) {
 	enableDefaultCollectors(t)
 	limits := budget.Defaults()
 	const dsn = "postgresql://u:p@127.0.0.1:1/app?sslmode=disable"
-	stores := NewStoresWithLimits(state, []string{dsn})
+	stores := NewStoresWithLimits(state)
 	h := Handler(log.NewNopLogger(), []string{dsn},
 		semaphore.NewWeighted(limits.Connections), map[string]prometheus.Collector{},
 		limits, NewCollectionGate(limits), querycache.New(), stores,
@@ -345,7 +345,7 @@ func TestNoFileAtAllIsUnset(t *testing.T) {
 // what a scraper's selections are allowed. The schedules a connection keeps
 // hold one name per selected database, and those are not slots.
 func TestDatabasesDoNotSpendTheLimits(t *testing.T) {
-	stores := NewStoresWithLimits(slots.Limits{Profiles: 1, Contexts: 1, Idle: time.Hour}, nil)
+	stores := NewStoresWithLimits(slots.Limits{Profiles: 1, Contexts: 1, Idle: time.Hour})
 
 	release, _, ok := stores.Slots.Admit(
 		slots.Key{Kind: slots.Profile, Name: "collector:stat_user_tables"},

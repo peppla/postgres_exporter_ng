@@ -233,9 +233,7 @@ func main() {
 			"probe_connections", state.Contexts, "idle", state.Idle)
 	}
 
-	// The configured connections go in, so a probe of one of them losing its
-	// slot does not take the configuration's own state with it.
-	stores := NewStoresWithLimits(state, dsns)
+	stores := NewStoresWithLimits(state)
 	http.Handle(*metricsPath, Handler(logger, dsns, connSema, globalCollectors, limits, collectionGate, queryCache, stores,
 		excludeSelection, includeSelection))
 
