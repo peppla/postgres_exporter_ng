@@ -29,11 +29,13 @@ package main
 
 import (
 	"database/sql"
+	"fmt"
 	"net/http"
 	"net/url"
 	"os"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/go-kit/log"
 	"github.com/percona/postgres_exporter/internal/budget"
@@ -174,15 +176,22 @@ func roleThatCannotReadTableStats(t *testing.T, dsn string) string {
 			t.Fatalf("running %q: %s", statement, err)
 		}
 	}
-	exec(`CREATE TABLE IF NOT EXISTS exporter_reached_control (id int)`)
-	exec(`DROP ROLE IF EXISTS exporter_narrow`)
-	exec(`CREATE ROLE exporter_narrow LOGIN PASSWORD 'narrow'`)
+	// Names this run invents, and nothing is dropped to make room for them.
+	// The suite runs against whatever DATA_SOURCE_NAME points at, which can
+	// be a server somebody else is using, so a fixed name cleared before use
+	// is a test deleting a role or a table it did not create.
+	stamp := time.Now().UnixNano()
+	role := fmt.Sprintf("exporter_narrow_%d", stamp)
+	table := fmt.Sprintf("exporter_reached_control_%d", stamp)
+
+	exec(`CREATE TABLE ` + table + ` (id int)`)
+	exec(`CREATE ROLE ` + role + ` LOGIN PASSWORD 'narrow'`)
 	exec(`REVOKE EXECUTE ON FUNCTION pg_catalog.pg_stat_get_numscans(oid) FROM PUBLIC`)
 	t.Cleanup(func() {
 		for _, statement := range []string{
 			`GRANT EXECUTE ON FUNCTION pg_catalog.pg_stat_get_numscans(oid) TO PUBLIC`,
-			`DROP ROLE IF EXISTS exporter_narrow`,
-			`DROP TABLE IF EXISTS exporter_reached_control`,
+			`DROP ROLE IF EXISTS ` + role,
+			`DROP TABLE IF EXISTS ` + table,
 		} {
 			if _, err := db.Exec(statement); err != nil {
 				t.Errorf("putting the server back with %q: %s", statement, err)
@@ -194,6 +203,6 @@ func roleThatCannotReadTableStats(t *testing.T, dsn string) string {
 	if err != nil {
 		t.Fatalf("DATA_SOURCE_NAME is not a URL, which this case needs: %s", err)
 	}
-	u.User = url.UserPassword("exporter_narrow", "narrow")
+	u.User = url.UserPassword(role, "narrow")
 	return u.String()
 }
