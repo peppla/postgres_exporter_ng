@@ -54,13 +54,13 @@ func resolveLimits(cfg *config.Config, maxConnectionsSet bool, maxConnections in
 
 // resolveState settles how much the exporter may remember between scrapes.
 //
-// Nothing to overlay onto, unlike the budget. These have no approved defaults,
-// so a file that says nothing leaves them zero, and zero is no limit
-// configured: nothing is refused and nothing is released. That is what this
-// exporter does until the three values are chosen.
+// Overlaid onto the approved defaults, the same way the budget is. A process
+// with no configuration file runs with the three defaults rather than with no
+// limits, because an exporter nobody configured is the one most likely to be
+// reached by requests nobody planned for.
 func resolveState(cfg *config.Config) (slots.Limits, error) {
 	if cfg == nil {
-		return slots.Limits{}, nil
+		return slots.Defaults(), nil
 	}
 	if err := cfg.State.Validate(); err != nil {
 		return slots.Limits{}, fmt.Errorf("state: %w", err)

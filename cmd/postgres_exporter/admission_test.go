@@ -310,15 +310,19 @@ func TestWhatTheFileSaysReachesTheEndpoint(t *testing.T) {
 	}
 }
 
-// TestAnOmittedSectionLeavesTheEndpointAsItIs is the production behaviour this
-// change has to preserve.
-func TestAnOmittedSectionLeavesTheEndpointAsItIs(t *testing.T) {
+// TestAnOmittedSectionTakesTheDefaultsAtTheEndpoint covers the deployment
+// nobody configured, which is most of them.
+//
+// The defaults have to be high enough that ordinary use never meets them, so
+// this asks for four distinct selections and expects four answers. The
+// capacity they are being checked against is 64.
+func TestAnOmittedSectionTakesTheDefaultsAtTheEndpoint(t *testing.T) {
 	state, err := resolveState(writeStateFile(t, "limits:\n  connections: 5\n"))
 	if err != nil {
 		t.Fatalf("resolving: %s", err)
 	}
-	if state != (slots.Limits{}) {
-		t.Fatalf("a file with no state section gave %+v, want everything unset", state)
+	if state != (slots.Limits{Profiles: 64, Contexts: 256, Idle: 24 * time.Hour}) {
+		t.Fatalf("a file with no state section gave %+v, want the defaults", state)
 	}
 
 	enableDefaultCollectors(t)
@@ -338,17 +342,35 @@ func TestAnOmittedSectionLeavesTheEndpointAsItIs(t *testing.T) {
 			t.Errorf("%v was answered %d with no state section: %s", collectors, code, body)
 		}
 	}
+
+	// And the capacity is reached rather than absent. Held directly, because
+	// a request that reaches no server gives its profile back on the way out,
+	// so no number of requests against an address with nothing on it fills
+	// the store.
+	for i := 0; i < 64; i++ {
+		release, _, ok := stores.Slots.Admit(slots.Key{
+			Kind: slots.Profile,
+			Name: fmt.Sprintf("collector:a profile this test is holding %d", i),
+		})
+		if !ok {
+			t.Fatalf("the test could not take profile slot %d of the 64 the default allows", i)
+		}
+		defer release(slots.Reached)
+	}
+	if code, _ := get(t, h, profileQuery("stat_user_tables", "statio_user_tables")); code != http.StatusServiceUnavailable {
+		t.Errorf("a 65th profile was answered %d with the default capacity of 64 held", code)
+	}
 }
 
 // TestABadStateSectionStopsTheExporter covers the values that have to fail
 // where an operator sees them.
 func TestABadStateSectionStopsTheExporter(t *testing.T) {
 	for _, body := range []string{
-		"state:\n  profiles: 4\n",
-		"state:\n  probe_connections: 4\n",
 		"state:\n  profiles: 0\n  idle: 1h\n",
+		"state:\n  probe_connections: 0\n",
 		"state:\n  idle: 0s\n",
 		"state:\n  profiles: -1\n  idle: 1h\n",
+		"state:\n  probe_connections: -1\n",
 	} {
 		if _, err := resolveState(writeStateFile(t, body)); err == nil {
 			t.Errorf("%q was accepted", body)
@@ -356,14 +378,18 @@ func TestABadStateSectionStopsTheExporter(t *testing.T) {
 	}
 }
 
-// TestNoFileAtAllIsUnset covers the exporter run without a configuration file.
-func TestNoFileAtAllIsUnset(t *testing.T) {
+// TestNoFileAtAllTakesTheDefaults covers the exporter run without a
+// configuration file, which is how the packaged one starts.
+//
+// The numbers are written out rather than read from slots.Defaults, because
+// what this case is for is the approved values.
+func TestNoFileAtAllTakesTheDefaults(t *testing.T) {
 	state, err := resolveState(nil)
 	if err != nil {
 		t.Fatalf("resolving with no file: %s", err)
 	}
-	if state != (slots.Limits{}) {
-		t.Errorf("no file gave %+v, want everything unset", state)
+	if state != (slots.Limits{Profiles: 64, Contexts: 256, Idle: 24 * time.Hour}) {
+		t.Errorf("no file gave %+v, want 64 profiles, 256 probe connections and a window of 24h", state)
 	}
 }
 

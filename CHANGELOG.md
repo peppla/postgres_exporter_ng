@@ -1,13 +1,26 @@
 ## [Unreleased]
 
+* [CHANGE] The three `state` values have defaults now: 64 collection profiles,
+  256 probe connections, and an idle window of 24 hours. The section had none
+  before, so an exporter without one refused nothing and released nothing, and
+  the state behind collection profiles and probe targets grew for as long as
+  the process ran. What an operator writes still wins, a key at a time, so
+  setting one number keeps the defaults for the other two. A capacity written
+  on its own is no longer refused for having no window, because there is one.
+  The values hold the retained schedules to about 1.35 MB over 100 databases
+  and refuse nothing a PMM-managed exporter asks for, which is one profile
+  slot per process and no probe connections. A deployment that scrapes more
+  than 64 distinct `collect[]` selections, or probes more than 256 distinct
+  connection strings within a window, is answered 503 on the ones past the
+  capacity and should write larger numbers in `state`.
 * [BUGFIX] A request that reaches no server no longer leaves a profile slot or
   a probe connection slot behind, and the schedules behind that slot go with
   it. The `/probe` endpoint takes its slot from whatever target the request
   names, before any SQL runs, and minted a schedule before anything connected,
   and neither was given back when the connection failed. Twenty probes at
   addresses with no server on them left twenty slots and twenty schedules. With
-  no `state` section configured, which is the default, nothing is ever released
-  either, so what those requests reserved stayed for the life of the process.
+  no `state` section configured nothing was ever released either, so what those
+  requests reserved stayed for the life of the process.
   A connection that never opened is handled differently from a collector that
   failed. A collector failing on a server the exporter reached is an ordinary
   failure, and that scrape keeps its place in the rotation. A slot goes back
@@ -26,8 +39,8 @@
   what retires them, so a probe target that stops being probed takes its own
   schedules and reaches nothing the configuration is keeping. The probe's slot
   still goes back when it goes quiet, so the capacity `state.probe_connections`
-  sets is unaffected. Only reachable where `state.idle` is set, since nothing is
-  released without it.
+  sets is unaffected. Only reachable where `state.idle` has a value, which the
+  default window now gives every deployment.
 * [CHANGE] A collector the server cannot run now says so instead of reporting
   success. Three collectors return before running any SQL, because the
   PostgreSQL version or the distribution does not have what they read:
