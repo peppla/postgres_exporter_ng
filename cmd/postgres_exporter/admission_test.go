@@ -82,7 +82,10 @@ func occupied(t *testing.T, stores Stores) {
 	if !ok {
 		t.Fatal("the test could not take the slot it means to hold")
 	}
-	t.Cleanup(release)
+	// Reached, because what this holds has to behave like a profile some
+	// request got a server's answer under. A slot nothing reached anything
+	// under goes back the moment the last hold on it does.
+	t.Cleanup(func() { release(slots.Reached) })
 }
 
 // enableDefaultCollectors applies the documented default for every collector
@@ -379,7 +382,7 @@ func TestDatabasesDoNotSpendTheLimits(t *testing.T) {
 	if !ok {
 		t.Fatal("one profile and one connection did not fit in one of each")
 	}
-	defer release()
+	defer release(slots.Reached)
 
 	// A hundred databases scheduled under that one connection and profile.
 	members := make([]string, 0, 100)

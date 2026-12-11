@@ -124,14 +124,13 @@ func handleProbe(logger log.Logger, excludeDatabases []string, connSema *semapho
 		// down, which is right, but there is nothing to remember about a
 		// server nobody connected to.
 		probe := reservation{needs: []slots.Key{key}}
-		// Registered before the hold is, so it runs after the hold is given
-		// back. A slot cannot be judged unused by the request still holding
-		// it. Wrapped in a closure so the answer is read when it runs rather
-		// than captured empty here.
-		defer func() { withdrawUnreached(stores, probe) }()
-		defer held()
-		// Before the holds are given back rather than after, so a connection
-		// this request is still using is not released while it is using it.
+		// The hold goes back with this request's outcome, and a connection no
+		// request ever reached a server on goes with it. In a closure, so the
+		// outcome is read when the request ends rather than captured here,
+		// where it is always no.
+		defer func() { held(probe.outcome()) }()
+		// Registered after the release, so it runs before it. A connection
+		// this request is still using is not swept while it is using it.
 		defer stores.Slots.Sweep()
 
 		// Redacted, because this label is attached to every line this request
@@ -184,12 +183,12 @@ func handleProbe(logger log.Logger, excludeDatabases []string, connSema *semapho
 		// engine running on the same registry is not asked.
 		//
 		// Nothing can make the two disagree except a flap between their two
-		// attempts, and in that case the withdrawal costs nothing anyway:
-		// what it can take back is only a slot this request itself minted,
-		// and a slot minted this request has a schedule minted this request
-		// behind it, with no position in it that any earlier scrape put
-		// there. A target established before this request is never
-		// withdrawn, whichever engine failed.
+		// attempts, and in that case saying no costs little: a slot only goes
+		// when no request that has ever held it reached the server, so the
+		// schedule behind it holds nothing an earlier scrape put there, and
+		// the next probe of this target builds it again. A target some
+		// request did reach is never taken back by this one, whichever engine
+		// failed.
 		probe.reached = pc.ReachedServer
 
 		// TODO(@sysadmind): Remove the registry.MustRegister() call below and instead handle the collection here. That will allow

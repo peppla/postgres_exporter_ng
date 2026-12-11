@@ -215,9 +215,10 @@ server the exporter reached is an ordinary failure, and that scrape keeps its
 place so the next one carries on round the database list rather than starting
 it again.
 
-Only a place the request itself minted goes back. A server that answered an
-hour ago and cannot be reached now keeps its place, and what releases that is
-`idle`.
+A place goes back when the last request holding it leaves and nothing has ever
+connected under it. Two scrapes that fail on one new target at the same moment
+leave nothing between them. A server that answered an hour ago and cannot be
+reached now keeps its place, and what releases that is `idle`.
 
 What this guarantees is that a profile already being scraped cannot lose its
 history to any volume of new ones. Nothing another requester does takes a place

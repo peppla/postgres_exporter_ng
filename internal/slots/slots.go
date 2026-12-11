@@ -38,6 +38,11 @@
 // slot away. The only thing that frees one is its own holder going quiet for
 // longer than the idle window.
 //
+// One name never gets that far. A slot every request that ever held it failed
+// to reach the server under is about nothing, and it goes when the last of
+// them leaves rather than waiting out a window that on a build with no limits
+// configured never comes.
+//
 // That guarantee is conditional on the window, and the condition matters. A
 // job whose interval is longer than the window loses its slot between its own
 // requests, every time, and then competes for admission like a newcomer. The
@@ -96,6 +101,27 @@ const (
 	// ReasonUnreached is a name whose only request never reached the server.
 	// What it was keeping was never about anything.
 	ReasonUnreached = "never reached its server"
+)
+
+// Outcome is what a request's work came to, which it says when it gives its
+// slots back because the store cannot see it for itself.
+//
+// One question only: was a connection to the server opened. A collector that
+// failed on a server somebody reached is an ordinary failure and the request
+// still learned where that server's rotation had got to.
+type Outcome int
+
+const (
+	// Unreached is a request whose work opened no connection. The zero value,
+	// so a caller that says nothing says this, and what that leaves behind is
+	// nothing. That is the safer way round: forgetting to say Reached costs a
+	// schedule the next request rebuilds, and forgetting to say Unreached is
+	// the unbounded state this is here to stop.
+	Unreached Outcome = iota
+	// Reached is a request that opened one. The name it holds is about a
+	// server somebody has spoken to, so from then on the window decides when
+	// it goes.
+	Reached
 )
 
 // Key is one thing admitted.
@@ -170,11 +196,16 @@ type slot struct {
 	inFlight int
 	// used is when a request last asked for this slot.
 	used time.Time
-	// admits counts every request ever admitted under this name, including
-	// the one that created it. One means no request but its first has used
-	// it, which is what lets that request take it back when its work never
-	// reached a server.
-	admits int
+	// reached records that some request holding this name opened a connection
+	// to the server. Once it is set it stays set, because what it answers is
+	// whether this name has ever been about a server anybody spoke to.
+	//
+	// A slot nothing is holding and nothing has reached under is a name this
+	// process knows nothing about, and it goes with whatever it was keeping.
+	// That is the whole of the ownership rule: not who minted it, which
+	// cannot separate two requests that both failed on a new name, but
+	// whether anything came of it.
+	reached bool
 }
 
 // New returns a store. onRelease may be nil.
@@ -203,9 +234,16 @@ func (s *Store) WithClock(now func() time.Time) *Store {
 // It returns the key that could not be admitted, which is what a refusal
 // should say. The release is safe to call once; calling it on a refusal does
 // nothing.
-func (s *Store) Admit(keys ...Key) (release func(), refused Key, ok bool) {
+//
+// The release takes the request's outcome, and giving back the last hold on a
+// name nothing ever reached a server under retires it there and then, with
+// whatever it was keeping. The two happen under one lock on purpose. Marking
+// the outcome and then releasing the hold leaves a gap in which a request
+// that failed on the same name sees nothing holding it and nothing reached,
+// and takes away the state the succeeding request is about to record.
+func (s *Store) Admit(keys ...Key) (release func(Outcome), refused Key, ok bool) {
 	if s == nil {
-		return func() {}, Key{}, true
+		return func(Outcome) {}, Key{}, true
 	}
 	s.mtx.Lock()
 	defer s.mtx.Unlock()
@@ -213,7 +251,7 @@ func (s *Store) Admit(keys ...Key) (release func(), refused Key, ok bool) {
 }
 
 // admit does the work. The caller holds the lock.
-func (s *Store) admit(keys []Key) (release func(), refused Key, ok bool) {
+func (s *Store) admit(keys []Key) (release func(Outcome), refused Key, ok bool) {
 	now := s.now()
 	taken := make([]Key, 0, len(keys))
 	// The slots this call brought into being, as against the ones it joined.
@@ -229,11 +267,6 @@ func (s *Store) admit(keys []Key) (release func(), refused Key, ok bool) {
 			}
 			if held, ok := s.slots[k]; ok && held.inFlight > 0 {
 				held.inFlight--
-				// The admission goes back with the hold. A refused request
-				// was never admitted under this name, and leaving the count
-				// raised would tell the name's own creator that someone else
-				// had used it.
-				held.admits--
 			}
 		}
 	}
@@ -247,28 +280,44 @@ func (s *Store) admit(keys []Key) (release func(), refused Key, ok bool) {
 
 		if held, ok := s.slots[k]; ok {
 			held.inFlight++
-			held.admits++
 			held.used = now
 			taken = append(taken, k)
 			continue
 		}
 		if !s.admitNew(k, now) {
 			rollback()
-			return func() {}, k, false
+			return func(Outcome) {}, k, false
 		}
-		s.slots[k] = &slot{inFlight: 1, used: now, admits: 1}
+		s.slots[k] = &slot{inFlight: 1, used: now}
 		created[k] = struct{}{}
 		taken = append(taken, k)
 	}
 
 	var once sync.Once
-	return func() {
+	return func(outcome Outcome) {
 		once.Do(func() {
 			s.mtx.Lock()
 			defer s.mtx.Unlock()
 			for _, k := range taken {
-				if held, ok := s.slots[k]; ok && held.inFlight > 0 {
+				held, ok := s.slots[k]
+				if !ok {
+					continue
+				}
+				if outcome == Reached {
+					held.reached = true
+				}
+				if held.inFlight > 0 {
 					held.inFlight--
+				}
+				// Nothing holds it and nothing ever reached a server under
+				// it, so there is nothing here to remember. Every request
+				// that held this name has now ended and none of them got
+				// through, which is the one case two requests failing
+				// together have to settle between them: the first to leave
+				// finds the second still holding and leaves it alone, and
+				// the second finds itself alone and takes it back.
+				if held.inFlight == 0 && !held.reached {
+					s.retire(k, ReasonUnreached)
 				}
 			}
 		})
@@ -368,41 +417,6 @@ func (s *Store) Sweep() int {
 		s.retire(k, ReasonIdle)
 	}
 	return len(going)
-}
-
-// Withdraw gives back a slot that one request alone has ever been admitted
-// under and that nothing is holding now, and says whether it went.
-//
-// For a request whose work never reached a server. A slot and the schedules
-// behind it are what this process remembers about a target, and there is
-// nothing to remember about a server nobody connected to, so the request that
-// minted them takes them back on its way out rather than leaving them for the
-// idle window.
-//
-// Two conditions, and the fix is wrong without either. Nothing holding it,
-// because a request running alongside this one may be succeeding on the same
-// name where this one failed, and that request's state is not this one's to
-// discard. One admission ever, because a name an earlier request established
-// belongs to that request: a server that answered an hour ago and is
-// unreachable now keeps its place in the rotation, and what releases that is
-// the window, not this.
-//
-// The caller has to have given its own hold back first, or the first
-// condition refuses every call. In the request handlers that is a defer
-// registered before the one that releases the hold, so it runs after it.
-func (s *Store) Withdraw(k Key) bool {
-	if s == nil {
-		return false
-	}
-	s.mtx.Lock()
-	defer s.mtx.Unlock()
-
-	held, ok := s.slots[k]
-	if !ok || held.inFlight > 0 || held.admits != 1 {
-		return false
-	}
-	s.retire(k, ReasonUnreached)
-	return true
 }
 
 // While runs f with the slots held still, handing it a way to ask what holds

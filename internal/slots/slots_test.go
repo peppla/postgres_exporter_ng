@@ -45,14 +45,14 @@ func TestAHolderIsNotEvictedByNewcomers(t *testing.T) {
 		if !ok {
 			t.Fatalf("%s was refused with the store empty", name)
 		}
-		release()
+		release(Reached)
 	}
 
 	// Fifty newcomers, none of which may take a slot from a or b.
 	for i := 0; i < 50; i++ {
 		release, refused, ok := s.Admit(profile("new"))
 		if ok {
-			release()
+			release(Reached)
 			t.Fatalf("newcomer %d was admitted with every slot held", i)
 		}
 		if refused != profile("new") {
@@ -66,7 +66,7 @@ func TestAHolderIsNotEvictedByNewcomers(t *testing.T) {
 			t.Errorf("%s lost its slot to a newcomer", name)
 			continue
 		}
-		release()
+		release(Reached)
 	}
 	if held := s.Held(Profile); held != 2 {
 		t.Errorf("%d profiles hold a slot, want 2", held)
@@ -85,14 +85,14 @@ func TestARefusedRequestLeavesNothingBehind(t *testing.T) {
 	// Fill the profiles with two that stay.
 	for _, name := range []string{"a", "b"} {
 		release, _, _ := s.Admit(profile(name))
-		release()
+		release(Reached)
 	}
 
 	// This request wants a context, which is unlimited, and a profile, which
 	// is not. It must end up holding neither.
 	release, refused, ok := s.Admit(context("probe-one"), profile("new"))
 	if ok {
-		release()
+		release(Reached)
 		t.Fatal("a request was admitted with no profile slot free")
 	}
 	if refused != profile("new") {
@@ -125,7 +125,7 @@ func TestASlotInUseIsNeverReleased(t *testing.T) {
 		t.Error("a newcomer took the slot of a request that was still running")
 	}
 
-	held()
+	held(Reached)
 	if released := s.Sweep(); released != 1 {
 		t.Errorf("a sweep released %d slots once the request finished, want 1", released)
 	}
@@ -142,7 +142,7 @@ func TestAQuietSlotIsReleasedAndItsOwnerTold(t *testing.T) {
 
 	for _, name := range []string{"a", "b"} {
 		release, _, _ := s.Admit(profile(name))
-		release()
+		release(Reached)
 	}
 
 	// a keeps being asked for and b does not.
@@ -152,14 +152,14 @@ func TestAQuietSlotIsReleasedAndItsOwnerTold(t *testing.T) {
 		if !ok {
 			t.Fatalf("a was refused on request %d", i)
 		}
-		release()
+		release(Reached)
 	}
 
 	release, _, ok := s.Admit(profile("new"))
 	if !ok {
 		t.Fatal("a newcomer was refused with a slot quiet for longer than the window")
 	}
-	release()
+	release(Reached)
 
 	if len(told) != 1 || told[0] != profile("b") {
 		t.Errorf("the owner was told about %v, want just b", told)
@@ -181,7 +181,7 @@ func TestAKindDoesNotSpendAnothersLimit(t *testing.T) {
 	if !ok {
 		t.Fatal("one profile and one context did not fit in one of each")
 	}
-	release()
+	release(Reached)
 	if s.Held(Profile) != 1 || s.Held(Context) != 1 {
 		t.Errorf("%d profiles and %d contexts, want one of each", s.Held(Profile), s.Held(Context))
 	}
@@ -196,7 +196,7 @@ func TestNoLimitConfiguredRefusesNothing(t *testing.T) {
 		if !ok {
 			t.Fatalf("request %d was refused with no limit configured", i)
 		}
-		release()
+		release(Reached)
 	}
 	if released := s.Sweep(); released != 0 {
 		t.Errorf("a sweep released %d slots with no window configured", released)
@@ -211,7 +211,7 @@ func TestTheSameNameTwiceIsOneSlot(t *testing.T) {
 	if !ok {
 		t.Fatal("one name twice did not fit in one slot")
 	}
-	release()
+	release(Reached)
 	if held := s.Held(Profile); held != 1 {
 		t.Errorf("%d slots for one name, want 1", held)
 	}
@@ -233,7 +233,7 @@ func TestConcurrentAdmissionIsSafe(t *testing.T) {
 			defer wg.Done()
 			release, _, ok := s.Admit(profile(string(rune('a' + i%16))))
 			if ok {
-				release()
+				release(Reached)
 			}
 		}(i)
 	}
@@ -274,7 +274,7 @@ func TestRetirementAndReadmissionAreOrdered(t *testing.T) {
 			if retiring.Load() {
 				admittedDuring.Store(true)
 			}
-			release()
+			release(Reached)
 		}()
 		// Long enough for that request to get in if anything lets it.
 		time.Sleep(100 * time.Millisecond)
@@ -285,7 +285,7 @@ func TestRetirementAndReadmissionAreOrdered(t *testing.T) {
 	if !ok {
 		t.Fatal("the first request was refused")
 	}
-	release()
+	release(Reached)
 
 	c.advance(time.Hour)
 	if released := s.Sweep(); released != 1 {
@@ -357,7 +357,7 @@ func TestAWindowOnItsOwnStillReleases(t *testing.T) {
 		if !ok {
 			t.Fatalf("request %d was refused with no limit configured", i)
 		}
-		release()
+		release(Reached)
 	}
 	if held := s.Held(Profile); held != 20 {
 		t.Fatalf("%d profiles hold a slot, want 20", held)

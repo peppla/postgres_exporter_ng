@@ -227,19 +227,20 @@ func Handler(logger log.Logger, dsns []string, connSema *semaphore.Weighted, glo
 				http.StatusServiceUnavailable)
 			return
 		}
-		// Registered before the hold is, so it runs after the hold is given
-		// back. A slot cannot be judged unused by the request that is still
-		// holding it.
+		// The hold goes back with this request's outcome, and a profile no
+		// request ever connected under goes with it.
 		//
 		// A profile this request minted and never connected under describes a
 		// server nobody has spoken to. Leaving it for the idle window means
 		// anyone who can reach this endpoint can fill the store with profiles
 		// against servers that do not exist, and on a build with no limits
 		// configured the window is off and it is never swept at all.
-		defer withdrawUnreached(stores, held)
-		defer slotsHeld()
-		// Before the holds are given back rather than after, so a profile
-		// this request is still using is not released while it is using it.
+		//
+		// In a closure, so the outcome is read when the request ends rather
+		// than captured here, where it is always no.
+		defer func() { slotsHeld(held.outcome()) }()
+		// Registered after the release, so it runs before it. A profile this
+		// request is still using is not swept while it is using it.
 		defer stores.Slots.Sweep()
 
 		// Delegate http serving to Prometheus client library, which will call collector.Collect.
@@ -257,28 +258,6 @@ func Handler(logger log.Logger, dsns []string, connSema *semaphore.Weighted, glo
 
 		h.ServeHTTP(w, r)
 	})
-}
-
-// withdrawUnreached gives back what a request reserved when its work never
-// reached a server.
-//
-// Only what this request alone minted goes: the store refuses to withdraw a
-// slot another request is holding, or one that was established before this
-// request arrived. A server that answered an hour ago and is unreachable now
-// keeps its place, and what releases that is the idle window.
-//
-// The schedules behind the slot go with it, through the release the store
-// already runs when a slot is retired.
-func withdrawUnreached(stores Stores, held reservation) {
-	if held.reached != nil && held.reached() {
-		return
-	}
-	for _, k := range held.needs {
-		if stores.Slots.Withdraw(k) {
-			level.Info(logger).Log("msg", "Took back a slot reserved by a request that reached no server",
-				"kind", string(k.Kind), "name", k.Name)
-		}
-	}
 }
 
 // parseCollectFilters turns the collect[] query parameters into a Filters.
@@ -413,8 +392,21 @@ type reservation struct {
 	// needs is every slot the request must be admitted to.
 	needs []slots.Key
 	// reached says whether a connection to the server was opened. Nil when
-	// the request reserves nothing, which is also when needs is empty.
+	// the request reserves nothing, which is also when needs is empty, and
+	// nil while the collector that will answer is still being built.
 	reached func() bool
+}
+
+// outcome is what the request tells the store when it gives its slots back.
+//
+// Nothing to ask is the same answer as no. A request that stopped before its
+// collector was built opened no connection, and a slot it minted on the way
+// in describes a server nobody has spoken to.
+func (r reservation) outcome() slots.Outcome {
+	if r.reached != nil && r.reached() {
+		return slots.Reached
+	}
+	return slots.Unreached
 }
 
 // makeRegistry creates a new prometheus registry with default and percona exporters.

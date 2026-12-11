@@ -129,10 +129,11 @@ func TestAProbeThatReachedNoServerStillAnswers(t *testing.T) {
 
 // TestATargetThatAnsweredBeforeKeepsItsPlace is the limit of this change.
 //
-// A slot an earlier request established belongs to that request. A server
-// that answered an hour ago and cannot be reached now keeps its place in the
-// rotation, and what releases it is the idle window, not a single request
-// that could not get through.
+// A name some earlier request reached the server under is about a server
+// somebody has spoken to, whatever this request found. One that answered an
+// hour ago and cannot be reached now keeps its place in the rotation, and
+// what releases it is the idle window, not a single request that could not
+// get through.
 func TestATargetThatAnsweredBeforeKeepsItsPlace(t *testing.T) {
 	h, stores := probeHandler(t, slots.Limits{Contexts: 2, Idle: time.Hour})
 
@@ -145,14 +146,14 @@ func TestATargetThatAnsweredBeforeKeepsItsPlace(t *testing.T) {
 	if !ok {
 		t.Fatal("the earlier request's admission was refused")
 	}
-	established()
+	established(slots.Reached)
 
 	if code := probe(t, h, target); code != http.StatusOK {
 		t.Fatalf("the probe was answered %d, want 200", code)
 	}
 
 	if !stores.Slots.Holds(key) {
-		t.Error("a slot established before this request was taken back by it")
+		t.Error("a slot an earlier request reached the server under was taken back by one that did not")
 	}
 }
 
@@ -210,5 +211,82 @@ func TestTheConfiguredConnectionKeepsItsOwnSchedule(t *testing.T) {
 	}
 	if kept := stores.Rotation.Len(); kept != 1 {
 		t.Errorf("%d schedules kept, want the one the configured seed has: %v", kept, stores.Rotation.Keys())
+	}
+}
+
+// TestTwoProbesThatBothReachedNoServerLeaveNothing is the overlapping case.
+//
+// The probe's target comes from the request, so two scrapers can ask about
+// the same unreachable target at once, and a rule that asks which request
+// minted the name cannot answer for either of them: by the time either leaves
+// it has been admitted twice. On a build with no limits the window never
+// comes, so what they leave between them stays for the life of the process.
+//
+// The second request here is the store's own admission rather than a second
+// goroutine, so the overlap is certain rather than likely. What it stands for
+// is a request that is still running when the one below ends.
+func TestTwoProbesThatBothReachedNoServerLeaveNothing(t *testing.T) {
+	h, stores := probeHandler(t, slots.Limits{})
+
+	target := unreachableTarget(1)
+	key := contextKeyOf(t, target)
+
+	peer, _, ok := stores.Slots.Admit(key)
+	if !ok {
+		t.Fatal("the overlapping request's admission was refused")
+	}
+
+	if code := probe(t, h, target); code != http.StatusOK {
+		t.Fatalf("the probe was answered %d, want 200", code)
+	}
+	if made := stores.Rotation.Len(); made == 0 {
+		t.Fatal("the probe left no schedule at all, so this case has nothing to take back")
+	}
+	if !stores.Slots.Holds(key) {
+		t.Fatal("the slot went while the overlapping request was still holding it")
+	}
+
+	// And the overlapping one ends, having reached nothing either.
+	peer(slots.Unreached)
+
+	if stores.Slots.Holds(key) {
+		t.Error("the connection slot is still held after both requests reached no server")
+	}
+	if kept := stores.Rotation.Len(); kept != 0 {
+		t.Errorf("%d schedules kept after both requests reached no server: %v", kept, stores.Rotation.Keys())
+	}
+}
+
+// TestAProbeThatReachedNothingLeavesAnOverlappingSuccessAlone is the other
+// half of the same case.
+//
+// One request failing and one succeeding on the same target is what stops
+// this from being a rule about how many requests are in flight. The failing
+// one must leave the succeeding one's state where it is, whichever of them
+// ends last.
+func TestAProbeThatReachedNothingLeavesAnOverlappingSuccessAlone(t *testing.T) {
+	h, stores := probeHandler(t, slots.Limits{})
+
+	target := unreachableTarget(1)
+	key := contextKeyOf(t, target)
+
+	peer, _, ok := stores.Slots.Admit(key)
+	if !ok {
+		t.Fatal("the overlapping request's admission was refused")
+	}
+
+	if code := probe(t, h, target); code != http.StatusOK {
+		t.Fatalf("the probe was answered %d, want 200", code)
+	}
+
+	// The overlapping request reached the server, so what it is keeping about
+	// this target stays.
+	peer(slots.Reached)
+
+	if !stores.Slots.Holds(key) {
+		t.Error("the connection slot went even though an overlapping request reached the server")
+	}
+	if kept := stores.Rotation.Len(); kept == 0 {
+		t.Error("the schedules went even though an overlapping request reached the server")
 	}
 }

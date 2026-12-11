@@ -9,11 +9,13 @@
   no `state` section configured, which is the default, nothing is ever released
   either, so what those requests reserved stayed for the life of the process.
   The line is the connection rather than the collection: a collector that fails
-  on a server the exporter reached is an ordinary failure, and that scrape keeps
-  its place in the rotation. Only a slot the request itself minted, and that no
-  other request is holding, goes back, so a server that answered earlier and is
-  unreachable now keeps its place and is released by `idle` as before. The probe
-  still answers 200 with the target down, which is unchanged.
+  on a server the exporter reached is an ordinary failure, and that scrape
+  keeps its place in the rotation. A slot goes back when the last request
+  holding it leaves and no request has ever opened a connection under it, so
+  two scrapes failing on one new target at the same time still leave nothing
+  between them, while a server that answered earlier and is unreachable now
+  keeps its place and is released by `idle` as before. The probe still answers
+  200 with the target down, which is unchanged.
 * [CHANGE] A collector the server cannot run now says so instead of reporting
   success. Three collectors return before running any SQL, because the
   PostgreSQL version or the distribution does not have what they read:
