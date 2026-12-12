@@ -186,9 +186,14 @@ them, because what matters about them is what replaces them.
 A column the mapping does not mention at all is not discarded: the engine
 publishes it as an untyped metric named after the namespace and the column,
 whenever its value converts to a float, and a timestamp converts to its unix
-seconds. Only two of these namespaces query with `SELECT *`, so only two can
-produce one: `pg_stat_database_conflicts`, which has no query override, and
-`pg_stat_replication`. The rest name their columns.
+seconds. Three of these namespaces query with `SELECT *`. They are
+`pg_stat_database_conflicts`, which has no query override and so gets one
+built for it, `pg_stat_replication`, and `pg_stat_archiver`. The rest name
+their columns. Two of the three publish an untyped family today.
+`pg_stat_archiver` does not, because its mapping names every column the view
+has on 15 through 19, five of the seven as discarded. That is a property of
+the mapping and not of the query, so a column added to that view in a later
+version would start publishing there too.
 
 These are published today, on supported versions, and were measured rather
 than predicted:
