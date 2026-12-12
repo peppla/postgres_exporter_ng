@@ -138,15 +138,27 @@ Everything else this file produces has a replacement that is switched on.
 | `pg_custom_stat_subscription` | the `stat_subscription` collector | covered, and one of its metrics works for the first time |
 | `pg_custom_publication` | the `publication` collector | covered, and across every selected database rather than the connected one alone |
 
-Five of the six are covered by collectors written for this. One thing is left
-before the file can go.
+Five of the six were covered by collectors written for this.
 
-The `stat_wal_receiver` collector needs `written_lsn`, the lag in bytes and
-the lag in seconds. The lag figures are the ones that matter, since they are
-what an operator reads, and the collector publishes positions without
-differencing them. That is an open coverage item with nothing in front of it:
-the column-order correction its query also needed merged in PR #14 and is in
-this base.
+Updated 2026-12-12. The sixth is settled too, which leaves nothing in front of
+retiring the file. The `stat_wal_receiver` collector now differences the
+positions rather than only publishing them, as
+`pg_stat_wal_receiver_replay_backlog_bytes`.
+
+The other two are a decision rather than an open item, and the measurements are
+in `notes/evidence/wal-receiver-rate-separation`. `written_lsn` advanced by the
+same amount as `latest_end_lsn` to within four parts per million over 30
+seconds at 4.9 MB of WAL per second, and differed from it in 3 samples of 120,
+so a series for it would carry the same rate under a second name.
+`lag_time_seconds` is the age of the receiver's last report. With replay paused
+and the standby 51514936 bytes behind it stayed under 0.002 seconds across all
+40 samples, and on an idle primary with a healthy standby it sawtoothed to
+22.726 seconds while the byte distance stayed at zero. It is wrong in both
+directions, and `latest_end_time` is already published for anyone who wants to
+compute an age.
+
+Retiring the file is a removal and needs its own decision. What is no longer
+true is that coverage is what holds it.
 
 `stat_wal_receiver` and `postmaster` shipped disabled and are enabled now. A
 replacement that is off is not a replacement.
