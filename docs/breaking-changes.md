@@ -44,9 +44,12 @@ name that says what it is rather than that it came from a file.
 | `pg_custom_stat_wal_receiver_lag_bytes` | `pg_stat_wal_receiver_replay_backlog_bytes` |
 | `pg_custom_stat_wal_receiver_lag_time_seconds` | not written yet |
 
-The two at the end are what is left of the reason `queries-hr.yml` is still
-shipped. `lag_bytes` now has a replacement that the server computes, clamped at
-zero and absent rather than zero when there is no active receiver.
+`lag_bytes` has a replacement that the server computes, clamped at zero and
+absent rather than zero when there is no active receiver.
+
+This paragraph said the two entries marked "not written yet" were what kept
+`queries-hr.yml` shipping. The file was removed on 2026-12-12 and the section
+below records it. The two are deliberate removals, not gaps.
 
 Updated 2026-12-12. The other two are not getting a replacement, and that is a
 decision rather than a gap. Both were measured on a primary and standby pair,
@@ -56,6 +59,53 @@ with the runs in `notes/evidence/wal-receiver-rate-separation`.
 samples at 4.9 MB of WAL per second the two differed in 3 of them, and over 30
 seconds they advanced by the same 146131840 bytes. A separate series for it
 would carry the same rate under a second name.
+
+## queries-hr.yml is removed, 2026-12-12
+
+The file is gone. The custom query mechanism is not: it stays for application
+queries an operator writes. What leaves is the shipped PostgreSQL monitoring
+that happened to be delivered through it.
+
+All 24 of its metrics were checked one at a time before the file went, not by
+namespace. 21 have a replacement, and 3 are recorded below as decisions not to
+replace. The replacements are all gauges, matching the types the file
+published, and 19 of the 21 compute the same expression the file computed.
+
+The two that do not are `lag_bytes` and `received_lsn`, both described below.
+
+Four differences are not visible in the mapping table above.
+
+**The publication metrics gain a label.** The file published
+`pg_custom_publication_*` with one label, `pubname`. The collector publishes
+`pg_publication_*` with `datname` and `pubname`. An added label changes series
+identity, so a selector like `pg_custom_publication_pubinsert{pubname="sales"}`
+does not become `pg_publication_pubinsert{pubname="sales"}` without accounting
+for `datname`.
+
+The label is there because publications are per-database. Without it, two
+publications with the same name in different databases collapsed into one
+series, and the value you got depended on which database was scraped last.
+
+**`pg_publication_pubtruncate` is new.** The file had no counterpart. Additive,
+so nothing breaks, but it is there and the file never offered it.
+
+**`pg_custom_stat_wal_receiver_lag_bytes` is computed differently.** The file
+subtracted the replay position from `latest_end_lsn`, the last position
+reported back to the sender, with no clamp and no guard. Its replacement
+subtracts it from `flushed_lsn`, the last position actually written to disk,
+clamps at zero so a concurrent read cannot produce a negative distance, and
+returns nothing rather than zero when the replay position is unknown. The old
+expression could publish a negative number, and could publish zero for a
+standby that was not caught up.
+
+**`pg_custom_stat_subscription_received_lsn` changes from nothing to a value.**
+It selected a `pg_lsn` without converting it. A `pg_lsn` reaches the query
+engine as the string `0/1FDF5FA0`, which it cannot parse, so the metric was
+never published. Its replacement publishes the position in bytes.
+
+The other two files the exporter ships, `queries-mr.yaml` and
+`queries-lr.yaml`, are not affected by this change. Their metrics have not been
+audited the same way yet and they keep shipping until they have been.
 
 ## The WAL receiver positions, 2026-12-12
 

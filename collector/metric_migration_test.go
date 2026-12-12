@@ -36,12 +36,55 @@ import (
 
 const migrationPath = "../docs/metric-migration.md"
 
+const breakingPath = "../docs/breaking-changes.md"
+
 // shippedQueryFiles are the query files this repository ships, relative to
 // the collector package.
 var shippedQueryFiles = []string{
-	"../queries-hr.yml",
 	"../queries-mr.yaml",
 	"../queries-lr.yaml",
+}
+
+// retiredNamespaces were shipped in queries-hr.yml, which was removed on
+// 2026-12-12 once every one of its 24 metrics had a replacement or a recorded
+// decision not to replace it.
+//
+// They are listed here because deleting the file deleted what
+// TestMigrationMappingCoversEveryShippedNamespace reads. Without this list the
+// mapping rows for these six could be deleted and no test would notice, which
+// would leave somebody upgrading with no record of where their metrics went.
+// The rows outlive the file precisely because the file is gone.
+var retiredNamespaces = []string{
+	"pg_custom_replication_slots",
+	"pg_custom_stat_wal_receiver",
+	"pg_custom_stat_replication",
+	"pg_custom_stat_activity_walsender",
+	"pg_custom_stat_subscription",
+	"pg_custom_publication",
+}
+
+// TestRetiredNamespacesKeepTheirMappingRows holds the mapping for namespaces
+// whose query file no longer exists.
+func TestRetiredNamespacesKeepTheirMappingRows(t *testing.T) {
+	mapping, err := os.ReadFile(migrationPath)
+	if err != nil {
+		t.Fatalf("reading the migration mapping: %s", err)
+	}
+	breaking, err := os.ReadFile(breakingPath)
+	if err != nil {
+		t.Fatalf("reading the breaking changes: %s", err)
+	}
+	for _, ns := range retiredNamespaces {
+		if !strings.Contains(string(mapping), "`"+ns+"`") {
+			t.Errorf("%s was retired and the migration mapping no longer mentions it. The file is gone, so this row is the only record of what replaced it", ns)
+		}
+		if !strings.Contains(string(breaking), ns) {
+			t.Errorf("%s was retired and the breaking changes no longer mention it", ns)
+		}
+	}
+	if len(retiredNamespaces) == 0 {
+		t.Fatal("no retired namespaces were checked, so this test proves nothing")
+	}
 }
 
 // queryFileNamespace is as much of a namespace as this test needs.

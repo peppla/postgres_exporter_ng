@@ -127,7 +127,11 @@ is read from the query file and the collector rather than measured.
 
 Everything else this file produces has a replacement that is switched on.
 
-## queries-hr.yml
+## queries-hr.yml, removed 2026-12-12
+
+The file no longer ships. These rows stay because they are the only record of
+where its metrics went, and `TestRetiredNamespacesKeepTheirMappingRows` holds
+them here now that there is no file for the drift check to read.
 
 | namespace | replacement | status |
 | --- | --- | --- |
@@ -136,7 +140,7 @@ Everything else this file produces has a replacement that is switched on.
 | `pg_custom_stat_replication` | the `stat_replication` collector | covered |
 | `pg_custom_stat_activity_walsender` | the `stat_activity_walsender` collector | covered |
 | `pg_custom_stat_subscription` | the `stat_subscription` collector | covered, and one of its metrics works for the first time |
-| `pg_custom_publication` | the `publication` collector | covered, and across every selected database rather than the connected one alone |
+| `pg_custom_publication` | the `publication` collector | covered, and across every selected database rather than the connected one alone. Two differences: the collector adds a `datname` label, which changes series identity because the query file's series merged publications of the same name across databases, and it adds `pg_publication_pubtruncate`, which the query file had no counterpart for. Recorded in `docs/breaking-changes.md` |
 
 Five of the six were covered by collectors written for this.
 
