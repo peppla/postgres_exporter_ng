@@ -41,13 +41,29 @@ name that says what it is rather than that it came from a file.
 | `pg_custom_stat_wal_receiver_last_msg_send_time_seconds` | `pg_stat_wal_receiver_last_msg_send_time` |
 | `pg_custom_stat_wal_receiver_last_msg_receipt_time_seconds` | `pg_stat_wal_receiver_last_msg_receipt_time` |
 | `pg_custom_stat_wal_receiver_written_lsn_bytes` | not written yet |
-| `pg_custom_stat_wal_receiver_lag_bytes` | not written yet |
+| `pg_custom_stat_wal_receiver_lag_bytes` | `pg_stat_wal_receiver_replay_backlog_bytes` |
 | `pg_custom_stat_wal_receiver_lag_time_seconds` | not written yet |
 
-The three at the end are the reason `queries-hr.yml` is still shipped. The wal
-receiver collector publishes positions without differencing them, so the two
-lag figures an operator actually reads have no replacement, and neither does
-`written_lsn`. The file goes when they exist.
+The two at the end are what is left of the reason `queries-hr.yml` is still
+shipped. `lag_bytes` now has a replacement that the server computes, clamped at
+zero and absent rather than zero when there is no active receiver.
+
+Updated 2026-12-12. The other two are not getting a replacement, and that is a
+decision rather than a gap. Both were measured on a primary and standby pair,
+with the runs in `notes/evidence/wal-receiver-rate-separation`.
+
+`written_lsn` tracks `latest_end_lsn` to within a few hundred bytes. Across 120
+samples at 4.9 MB of WAL per second the two differed in 3 of them, and over 30
+seconds they advanced by the same 146131840 bytes. A separate series for it
+would carry the same rate under a second name.
+
+`lag_time_seconds` is the age of the receiver's last report, not replication
+lag. With replay paused and the standby 51514936 bytes behind, it stayed under
+0.002 seconds for all 40 samples and never reached 0.1 once. On an idle primary
+with a healthy standby it does the opposite, sawtoothing to 22.726 seconds
+while the byte distance stays at zero. It is wrong in both directions, and
+`latest_end_time` is already published for anyone who wants to compute an age
+from it.
 
 One of the removed metrics published nothing a reader could use.
 `pg_custom_stat_subscription_received_lsn` selected a `pg_lsn` without

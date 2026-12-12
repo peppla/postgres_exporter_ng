@@ -25,6 +25,7 @@ package collector
 import (
 	"database/sql"
 	"os"
+	"strings"
 	"testing"
 
 	_ "github.com/lib/pq"
@@ -77,7 +78,7 @@ func TestWalReceiverQueryMatchesScanOrder(t *testing.T) {
 		"upstream_host", "slot_name", "status", "receive_start_lsn",
 		"receive_start_tli", "flushed_lsn", "received_tli",
 		"last_msg_send_time", "last_msg_receipt_time", "latest_end_lsn",
-		"latest_end_time", "upstream_node",
+		"latest_end_time", "upstream_node", "replay_backlog_bytes",
 	}
 
 	got := columnsOf(t, db, pgStatWalReceiverQuery)
@@ -113,7 +114,8 @@ func TestWalReceiverViewHasFlushedLSN(t *testing.T) {
 	switch err := db.QueryRow(`
 		SELECT column_name
 		FROM information_schema.columns
-		WHERE table_name = 'pg_stat_wal_receiver'
+		WHERE table_schema = 'pg_catalog'
+		  AND table_name = 'pg_stat_wal_receiver'
 		  AND column_name = 'flushed_lsn'`).Scan(&name); {
 	case err == sql.ErrNoRows:
 		t.Fatal("pg_stat_wal_receiver has no flushed_lsn column on this server, and the collector asks for it unconditionally")
@@ -121,5 +123,110 @@ func TestWalReceiverViewHasFlushedLSN(t *testing.T) {
 		t.Fatalf("reading information_schema: %s", err)
 	case name != "flushed_lsn":
 		t.Fatalf("information_schema returned %q", name)
+	}
+}
+
+// backlogExpression pulls the backlog expression out of the query the
+// collector ships, so these tests cannot drift into checking an expression
+// nobody runs. It returns the text from CASE to END with the two positions
+// replaced by the literals given.
+func backlogExpression(t *testing.T, flushed, replay string) string {
+	t.Helper()
+
+	start := strings.Index(pgStatWalReceiverQuery, "CASE")
+	end := strings.Index(pgStatWalReceiverQuery, "END as replay_backlog_bytes")
+	if start < 0 || end < 0 || end < start {
+		t.Fatalf("the shipped query no longer contains a CASE ... END as replay_backlog_bytes, so these tests are checking nothing")
+	}
+	expr := pgStatWalReceiverQuery[start:end] + "END"
+
+	// The replay position appears twice, in the guard and in the clamp.
+	expr = strings.ReplaceAll(expr, "pg_last_wal_replay_lsn()", replay)
+	expr = strings.ReplaceAll(expr, "flushed_lsn", flushed)
+	return expr
+}
+
+// TestWalReceiverBacklogClampsRatherThanGoingNegative covers the clamp against
+// a real server.
+//
+// The two positions come from one row of one view and one function call, and
+// the receiver updates its fields in shared memory without holding a lock
+// against readers. A reader can therefore see the replay position past the
+// flushed position by a few hundred bytes. Measured in
+// notes/evidence/wal-receiver-rate-separation: written minus flushed reached
+// -776 bytes on a healthy standby.
+//
+// A negative backlog is not a smaller backlog. Clamping is safe here only
+// because the expression lives in the receiver's own row, so it is never
+// evaluated against the stale positions a promoted server reports. That is
+// measured in notes/evidence/backlog-expression-edge-cases.
+func TestWalReceiverBacklogClampsRatherThanGoingNegative(t *testing.T) {
+	db, err := sql.Open("postgres", os.Getenv("DATA_SOURCE_NAME"))
+	if err != nil {
+		t.Fatalf("opening a connection: %s", err)
+	}
+	defer db.Close()
+
+	for _, tc := range []struct {
+		name            string
+		flushed, replay string
+		want            float64
+	}{
+		{name: "replay behind flushed", flushed: "'0/2000'::pg_lsn", replay: "'0/1000'::pg_lsn", want: 4096},
+		{name: "replay level with flushed", flushed: "'0/2000'::pg_lsn", replay: "'0/2000'::pg_lsn", want: 0},
+		{name: "replay past flushed", flushed: "'0/1000'::pg_lsn", replay: "'0/2000'::pg_lsn", want: 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var got sql.NullFloat64
+			expr := backlogExpression(t, tc.flushed, tc.replay)
+			if err := db.QueryRow("SELECT " + expr).Scan(&got); err != nil {
+				t.Fatalf("evaluating the expression: %s", err)
+			}
+			if !got.Valid {
+				t.Fatalf("the server returned NULL, want %v", tc.want)
+			}
+			if got.Float64 != tc.want {
+				t.Errorf("the server returned %v, want %v", got.Float64, tc.want)
+			}
+		})
+	}
+}
+
+// TestWalReceiverBacklogIsNullWhenReplayPositionIsNull is the case a clamp on
+// its own gets wrong, and it has to be asked of a server rather than a mock.
+//
+// GREATEST ignores NULL arguments instead of returning NULL, so
+// GREATEST(0, flushed_lsn - NULL) is 0. A receiver row whose replay position
+// is unknown would publish a backlog of zero, which reads as a standby that is
+// fully caught up. That is the false reading this collector exists to avoid,
+// and the guard in front of the clamp is what prevents it.
+//
+// A mock cannot catch this. Handing the Go scanner a NULL tests what Go does
+// with a NULL the server never sends.
+func TestWalReceiverBacklogIsNullWhenReplayPositionIsNull(t *testing.T) {
+	db, err := sql.Open("postgres", os.Getenv("DATA_SOURCE_NAME"))
+	if err != nil {
+		t.Fatalf("opening a connection: %s", err)
+	}
+	defer db.Close()
+
+	var got sql.NullFloat64
+	expr := backlogExpression(t, "'0/2000'::pg_lsn", "NULL::pg_lsn")
+	if err := db.QueryRow("SELECT " + expr).Scan(&got); err != nil {
+		t.Fatalf("evaluating the expression: %s", err)
+	}
+	if got.Valid {
+		t.Errorf("the backlog is %v with an unknown replay position, want NULL", got.Float64)
+	}
+
+	// The clamp alone returns 0 here. If this ever stops being true the guard
+	// is no longer needed, and this test says so rather than leaving a CASE
+	// nobody can explain.
+	var clampAlone sql.NullFloat64
+	if err := db.QueryRow("SELECT GREATEST(0, '0/2000'::pg_lsn - NULL::pg_lsn)::float8").Scan(&clampAlone); err != nil {
+		t.Fatalf("evaluating the clamp alone: %s", err)
+	}
+	if !clampAlone.Valid || clampAlone.Float64 != 0 {
+		t.Errorf("GREATEST(0, lsn - NULL) returned %v, and this test's reason for existing assumes 0", clampAlone)
 	}
 }

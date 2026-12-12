@@ -91,6 +91,32 @@ var (
 		labelCats,
 		prometheus.Labels{},
 	)
+	// The distance the standby still has to replay, computed by the server
+	// from two positions it holds at one instant, rather than left to a
+	// subtraction across two scrapes of two exporters.
+	//
+	// It is absent, not zero, whenever pg_stat_wal_receiver has no row. That
+	// covers a primary, a promoted standby, and a standby recovering from
+	// archives with no streaming connection. Measured in
+	// notes/evidence/backlog-expression-edge-cases: a promoted server freezes
+	// pg_last_wal_receive_lsn and pg_last_wal_replay_lsn at the values they
+	// held when recovery ended, and archive recovery returns NULL from the
+	// first while still reporting that it is in recovery. Publishing a zero
+	// in either case would report a healthy standby that is not there.
+	//
+	// The CASE around the clamp is load bearing for the same reason, and the
+	// clamp alone was not. GREATEST ignores NULL arguments rather than
+	// returning NULL, so GREATEST(0, flushed_lsn - NULL) is 0, not NULL. A
+	// receiver row whose replay position is unknown would have published a
+	// backlog of zero, which is the exact false reading the rest of this
+	// collector avoids. TestWalReceiverBacklogIsNullWhenReplayPositionIsNull
+	// evaluates the shipped expression against a server to hold that.
+	statWalReceiverReplayBacklog = prometheus.NewDesc(
+		prometheus.BuildFQName(namespace, statWalReceiverSubsystem, "replay_backlog_bytes"),
+		"Write-ahead log this standby has received and flushed to disk and not yet replayed, in bytes. Absent when there is no active WAL receiver.",
+		labelCats,
+		prometheus.Labels{},
+	)
 
 	// flushed_lsn sits between receive_start_tli and received_tli, matching
 	// where rows.Scan binds it in Update. It used to sit one column earlier,
@@ -126,7 +152,11 @@ var (
 		extract(epoch from last_msg_receipt_time) as last_msg_receipt_time,
 		(latest_end_lsn - '0/0') % (2^52)::bigint as latest_end_lsn,
 		extract(epoch from latest_end_time) as latest_end_time,
-		substring(slot_name from 'repmgr_slot_([0-9]*)') as upstream_node
+		substring(slot_name from 'repmgr_slot_([0-9]*)') as upstream_node,
+		CASE
+			WHEN pg_last_wal_replay_lsn() IS NULL THEN NULL
+			ELSE GREATEST(0, flushed_lsn - pg_last_wal_replay_lsn())::float8
+		END as replay_backlog_bytes
 	FROM pg_catalog.pg_stat_wal_receiver
 	`
 )
@@ -153,9 +183,9 @@ func (c *PGStatWalReceiverCollector) Update(ctx context.Context, instance *insta
 	for rows.Next() {
 		var upstreamHost, slotName, status sql.NullString
 		var receiveStartLsn, receiveStartTli, flushedLsn, receivedTli, latestEndLsn, upstreamNode sql.NullInt64
-		var lastMsgSendTime, lastMsgReceiptTime, latestEndTime sql.NullFloat64
+		var lastMsgSendTime, lastMsgReceiptTime, latestEndTime, replayBacklog sql.NullFloat64
 
-		if err := rows.Scan(&upstreamHost, &slotName, &status, &receiveStartLsn, &receiveStartTli, &flushedLsn, &receivedTli, &lastMsgSendTime, &lastMsgReceiptTime, &latestEndLsn, &latestEndTime, &upstreamNode); err != nil {
+		if err := rows.Scan(&upstreamHost, &slotName, &status, &receiveStartLsn, &receiveStartTli, &flushedLsn, &receivedTli, &lastMsgSendTime, &lastMsgReceiptTime, &latestEndLsn, &latestEndTime, &upstreamNode, &replayBacklog); err != nil {
 			return err
 		}
 		// A label the server did not report is published empty, which
@@ -201,6 +231,8 @@ func (c *PGStatWalReceiverCollector) Update(ctx context.Context, instance *insta
 			latestEndTime.Float64, latestEndTime.Valid)
 		emit(statWalReceiverUpstreamNode, prometheus.GaugeValue,
 			float64(upstreamNode.Int64), upstreamNode.Valid)
+		emit(statWalReceiverReplayBacklog, prometheus.GaugeValue,
+			replayBacklog.Float64, replayBacklog.Valid)
 	}
 	if err := rows.Err(); err != nil {
 		return err

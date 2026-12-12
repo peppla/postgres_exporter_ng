@@ -50,6 +50,7 @@ func TestPGStatWalReceiverCollector(t *testing.T) {
 		"latest_end_lsn",
 		"latest_end_time",
 		"upstream_node",
+		"replay_backlog_bytes",
 	}
 	rows := sqlmock.NewRows(columns).
 		AddRow(
@@ -65,6 +66,7 @@ func TestPGStatWalReceiverCollector(t *testing.T) {
 			int64(1200668684563610),
 			1687321277,
 			5,
+			float64(14976096),
 		)
 
 	mock.ExpectQuery(sanitizeQuery(pgStatWalReceiverQuery)).WillReturnRows(rows)
@@ -88,6 +90,7 @@ func TestPGStatWalReceiverCollector(t *testing.T) {
 		{labels: labelMap{"upstream_host": "foo", "slot_name": "bar", "status": "stopping"}, value: 1200668684563610, metricType: dto.MetricType_COUNTER},
 		{labels: labelMap{"upstream_host": "foo", "slot_name": "bar", "status": "stopping"}, value: 1687321277, metricType: dto.MetricType_COUNTER},
 		{labels: labelMap{"upstream_host": "foo", "slot_name": "bar", "status": "stopping"}, value: 5, metricType: dto.MetricType_GAUGE},
+		{labels: labelMap{"upstream_host": "foo", "slot_name": "bar", "status": "stopping"}, value: 14976096, metricType: dto.MetricType_GAUGE},
 	}
 	convey.Convey("Metrics comparison", t, func() {
 		for _, expect := range expected {

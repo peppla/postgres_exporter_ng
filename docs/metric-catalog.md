@@ -669,6 +669,7 @@ counter, and an LSN taken modulo 2^52 is not one either.
 | `pg_stat_wal_receiver_latest_end_lsn` | counter | bytes of WAL, modulo 2^52 | 15-19 | The last position reported back to the sender. |
 | `pg_stat_wal_receiver_latest_end_time` | counter | seconds since the epoch | 15-19 | When that was reported. |
 | `pg_stat_wal_receiver_upstream_node` | gauge | node id | 15-19 | The upstream node id, parsed out of a `repmgr_slot_N` slot name. Absent unless the slot follows that convention. |
+| `pg_stat_wal_receiver_replay_backlog_bytes` | gauge | bytes of WAL | 15-19 | Received and flushed to disk on this standby and not yet replayed. The server computes it from two positions it holds at one instant. Absent, not zero, when there is no active WAL receiver, which covers a primary, a promoted standby, and recovery from archives with no streaming connection. |
 
 ## statio_user_indexes
 
