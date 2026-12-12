@@ -651,7 +651,7 @@ The WAL receiver on a standby.
 | Scope | cluster |
 | Labels | `upstream_host`, `slot_name`, `status` |
 | Cardinality | one series per metric on a standby, none on a primary |
-| Reset | the LSNs are taken modulo 2^52 before publishing, so they wrap, and a wrap looks like a counter reset |
+| Reset | none. Every metric in this family is a gauge: two timeline identifiers, three Unix timestamps and the replay backlog. None of them is a counter, so there is no reset to read. The three LSN metrics that were taken modulo 2^52 and wrapped were removed on 2026-12-12, recorded in `docs/breaking-changes.md` |
 | Availability | all versions. Publishes nothing on a primary, where `pg_stat_wal_receiver` is empty, which is a supported collector with nothing to report and counts as a success. Not available on Aurora, where the collector publishes `pg_scrape_collector_unsupported` with `reason="distribution"` and no `pg_scrape_collector_success`. The two cases are different and now read differently. Enabled by default in this exporter. A label the server reports as NULL is published empty, and a measurement it reports as NULL is left out while the rest of the row is published |
 | Partial failure | the collector fails as a unit |
 
