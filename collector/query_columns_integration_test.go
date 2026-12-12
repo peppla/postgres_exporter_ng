@@ -25,6 +25,7 @@ package collector
 import (
 	"database/sql"
 	"os"
+	"strings"
 	"testing"
 
 	_ "github.com/lib/pq"
@@ -77,7 +78,7 @@ func TestWalReceiverQueryMatchesScanOrder(t *testing.T) {
 		"upstream_host", "slot_name", "status", "receive_start_lsn",
 		"receive_start_tli", "flushed_lsn", "received_tli",
 		"last_msg_send_time", "last_msg_receipt_time", "latest_end_lsn",
-		"latest_end_time", "upstream_node",
+		"latest_end_time", "upstream_node", "replay_backlog_bytes",
 	}
 
 	got := columnsOf(t, db, pgStatWalReceiverQuery)
@@ -121,5 +122,57 @@ func TestWalReceiverViewHasFlushedLSN(t *testing.T) {
 		t.Fatalf("reading information_schema: %s", err)
 	case name != "flushed_lsn":
 		t.Fatalf("information_schema returned %q", name)
+	}
+}
+
+// TestWalReceiverBacklogClampsRatherThanGoingNegative covers the clamp in the
+// backlog expression against a real server.
+//
+// The two positions come from one row of one view and one function call, and
+// the receiver updates its fields in shared memory without holding a lock
+// against readers. A reader can therefore see the replay position past the
+// flushed position by a few hundred bytes. Measured in
+// notes/evidence/wal-receiver-rate-separation: written minus flushed reached
+// -776 bytes on a healthy standby.
+//
+// A negative backlog is not a smaller backlog. Clamping is safe here only
+// because the expression lives in the receiver's own row, so it is never
+// evaluated against the stale positions a promoted server reports. That is
+// measured in notes/evidence/backlog-expression-edge-cases.
+func TestWalReceiverBacklogClampsRatherThanGoingNegative(t *testing.T) {
+	db, err := sql.Open("postgres", os.Getenv("DATA_SOURCE_NAME"))
+	if err != nil {
+		t.Fatalf("opening a connection: %s", err)
+	}
+	defer db.Close()
+
+	// The clamp has to be the one the collector ships. A test that spells its
+	// own out passes while the query says something else.
+	const clamp = "GREATEST(0, flushed_lsn - pg_last_wal_replay_lsn())"
+	if !strings.Contains(pgStatWalReceiverQuery, clamp) {
+		t.Fatalf("the query no longer contains %q, so this test is checking an expression nobody runs", clamp)
+	}
+
+	for _, tc := range []struct {
+		name            string
+		flushed, replay string
+		want            float64
+	}{
+		{name: "replay behind flushed", flushed: "0/2000", replay: "0/1000", want: 4096},
+		{name: "replay level with flushed", flushed: "0/2000", replay: "0/2000", want: 0},
+		{name: "replay past flushed", flushed: "0/1000", replay: "0/2000", want: 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			query := strings.Replace(clamp, "flushed_lsn", "'"+tc.flushed+"'::pg_lsn", 1)
+			query = strings.Replace(query, "pg_last_wal_replay_lsn()", "'"+tc.replay+"'::pg_lsn", 1)
+
+			var got float64
+			if err := db.QueryRow("SELECT (" + query + ")::float8").Scan(&got); err != nil {
+				t.Fatalf("evaluating the clamp: %s", err)
+			}
+			if got != tc.want {
+				t.Errorf("the server returned %v, want %v", got, tc.want)
+			}
+		})
 	}
 }

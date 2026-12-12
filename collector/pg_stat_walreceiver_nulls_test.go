@@ -36,7 +36,7 @@ import (
 
 // walReceiverRow runs the collector against one row of pg_stat_wal_receiver
 // and returns what it published, by metric name.
-func walReceiverRow(t *testing.T, slotName, upstreamNode interface{}) map[string]MetricResult {
+func walReceiverRow(t *testing.T, slotName, upstreamNode, replayBacklog interface{}) map[string]MetricResult {
 	t.Helper()
 
 	db, mock, err := sqlmock.New()
@@ -57,13 +57,14 @@ func walReceiverRow(t *testing.T, slotName, upstreamNode interface{}) map[string
 		"receive_start_lsn", "receive_start_tli", "flushed_lsn", "received_tli",
 		"last_msg_send_time", "last_msg_receipt_time",
 		"latest_end_lsn", "latest_end_time", "upstream_node",
+		"replay_backlog_bytes",
 	}
 	mock.ExpectQuery(sanitizeQuery(pgStatWalReceiverQuery)).WillReturnRows(
 		sqlmock.NewRows(columns).AddRow(
 			"primary.example", slotName, "streaming",
 			int64(1200668684563608), 1687321285, int64(1200668684563609), 1687321280,
 			1687321275, 1687321276,
-			int64(1200668684563610), 1687321277, upstreamNode,
+			int64(1200668684563610), 1687321277, upstreamNode, replayBacklog,
 		))
 
 	ch := make(chan prometheus.Metric, 32)
@@ -94,14 +95,17 @@ var walReceiverMeasurements = []string{
 	"pg_stat_wal_receiver_last_msg_receipt_time",
 	"pg_stat_wal_receiver_latest_end_lsn",
 	"pg_stat_wal_receiver_latest_end_time",
+	"pg_stat_wal_receiver_replay_backlog_bytes",
 }
 
 const upstreamNodeMetric = "pg_stat_wal_receiver_upstream_node"
 
+const walReceiverBacklogMetric = "pg_stat_wal_receiver_replay_backlog_bytes"
+
 // TestWalReceiverWithoutASlotStillReportsItsMeasurements is the case ChatGPT
 // found on a live standby: streaming, replaying, and publishing nothing.
 func TestWalReceiverWithoutASlotStillReportsItsMeasurements(t *testing.T) {
-	published := walReceiverRow(t, nil, nil)
+	published := walReceiverRow(t, nil, nil, float64(14976096))
 
 	for _, name := range walReceiverMeasurements {
 		m, ok := published[name]
@@ -127,7 +131,7 @@ func TestWalReceiverWithoutASlotStillReportsItsMeasurements(t *testing.T) {
 // TestWalReceiverWithAnOrdinarySlotReportsItsMeasurements covers the slot name
 // that is not repmgr's, which is every slot name outside one tool.
 func TestWalReceiverWithAnOrdinarySlotReportsItsMeasurements(t *testing.T) {
-	published := walReceiverRow(t, "standby_one", nil)
+	published := walReceiverRow(t, "standby_one", nil, float64(14976096))
 
 	for _, name := range walReceiverMeasurements {
 		m, ok := published[name]
@@ -147,7 +151,7 @@ func TestWalReceiverWithAnOrdinarySlotReportsItsMeasurements(t *testing.T) {
 // TestWalReceiverWithARepmgrSlotReportsTheUpstreamNode keeps the one case that
 // worked before working.
 func TestWalReceiverWithARepmgrSlotReportsTheUpstreamNode(t *testing.T) {
-	published := walReceiverRow(t, "repmgr_slot_3", 3)
+	published := walReceiverRow(t, "repmgr_slot_3", 3, float64(14976096))
 
 	for _, name := range walReceiverMeasurements {
 		if _, ok := published[name]; !ok {
@@ -163,5 +167,45 @@ func TestWalReceiverWithARepmgrSlotReportsTheUpstreamNode(t *testing.T) {
 	}
 	if got := m.labels["slot_name"]; got != "repmgr_slot_3" {
 		t.Errorf("upstream_node carries slot_name %q", got)
+	}
+}
+
+// TestWalReceiverBacklogIsAbsentRatherThanZero covers the case the measurement
+// in notes/evidence/backlog-expression-edge-cases was run for. The server
+// returns NULL for the backlog when it cannot compute one, and a zero there
+// would report a standby that is fully caught up. A standby that is 51 MB
+// behind and one that cannot say are different answers and have to read
+// differently.
+func TestWalReceiverBacklogIsAbsentRatherThanZero(t *testing.T) {
+	published := walReceiverRow(t, "standby_one", nil, nil)
+
+	if m, ok := published[walReceiverBacklogMetric]; ok {
+		t.Errorf("the backlog was published as %v when the server reported NULL", m.value)
+	}
+
+	// The rest of the row still arrives. One unanswerable column does not
+	// cost the measurements the server did report.
+	for _, name := range walReceiverMeasurements {
+		if name == walReceiverBacklogMetric {
+			continue
+		}
+		if _, ok := published[name]; !ok {
+			t.Errorf("%s is missing when only the backlog was NULL", name)
+		}
+	}
+}
+
+// TestWalReceiverBacklogIsPublishedWhenTheServerComputesIt is the other half.
+// Without it the test above passes on a collector that never publishes the
+// backlog at all.
+func TestWalReceiverBacklogIsPublishedWhenTheServerComputesIt(t *testing.T) {
+	published := walReceiverRow(t, "standby_one", nil, float64(14976096))
+
+	m, ok := published[walReceiverBacklogMetric]
+	if !ok {
+		t.Fatal("the backlog is missing when the server reported one")
+	}
+	if m.value != 14976096 {
+		t.Errorf("the backlog is %v, want 14976096", m.value)
 	}
 }

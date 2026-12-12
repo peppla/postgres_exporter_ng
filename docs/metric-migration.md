@@ -132,7 +132,7 @@ Everything else this file produces has a replacement that is switched on.
 | namespace | replacement | status |
 | --- | --- | --- |
 | `pg_custom_replication_slots` | the `replication_slot` collector | covered. `restart_lsn` is published, and the confirmed-flush position is published for inactive slots too |
-| `pg_custom_stat_wal_receiver` | the `stat_wal_receiver` collector | partly covered. The query file also publishes `written_lsn`, the lag in bytes and the lag in seconds, which the built-in does not compute |
+| `pg_custom_stat_wal_receiver` | the `stat_wal_receiver` collector | partly covered. The collector now computes the lag in bytes as `pg_stat_wal_receiver_replay_backlog_bytes`, which replaces the query file's `lag_bytes`. The query file's `written_lsn` and `lag_time_seconds` have no replacement and are not getting one: `written_lsn` tracks `latest_end_lsn` to within a few hundred bytes, and `lag_time_seconds` is the age of the receiver's last report rather than replication lag, measured reading healthy throughout a 51 MB backlog. Evidence in `notes/evidence/wal-receiver-rate-separation` |
 | `pg_custom_stat_replication` | the `stat_replication` collector | covered |
 | `pg_custom_stat_activity_walsender` | the `stat_activity_walsender` collector | covered |
 | `pg_custom_stat_subscription` | the `stat_subscription` collector | covered, and one of its metrics works for the first time |
