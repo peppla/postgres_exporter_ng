@@ -103,6 +103,14 @@ var (
 	// held when recovery ended, and archive recovery returns NULL from the
 	// first while still reporting that it is in recovery. Publishing a zero
 	// in either case would report a healthy standby that is not there.
+	//
+	// The CASE around the clamp is load bearing for the same reason, and the
+	// clamp alone was not. GREATEST ignores NULL arguments rather than
+	// returning NULL, so GREATEST(0, flushed_lsn - NULL) is 0, not NULL. A
+	// receiver row whose replay position is unknown would have published a
+	// backlog of zero, which is the exact false reading the rest of this
+	// collector avoids. TestWalReceiverBacklogIsNullWhenReplayPositionIsNull
+	// evaluates the shipped expression against a server to hold that.
 	statWalReceiverReplayBacklog = prometheus.NewDesc(
 		prometheus.BuildFQName(namespace, statWalReceiverSubsystem, "replay_backlog_bytes"),
 		"Write-ahead log this standby has received and flushed to disk and not yet replayed, in bytes. Absent when there is no active WAL receiver.",
@@ -145,7 +153,10 @@ var (
 		(latest_end_lsn - '0/0') % (2^52)::bigint as latest_end_lsn,
 		extract(epoch from latest_end_time) as latest_end_time,
 		substring(slot_name from 'repmgr_slot_([0-9]*)') as upstream_node,
-		GREATEST(0, flushed_lsn - pg_last_wal_replay_lsn())::float8 as replay_backlog_bytes
+		CASE
+			WHEN pg_last_wal_replay_lsn() IS NULL THEN NULL
+			ELSE GREATEST(0, flushed_lsn - pg_last_wal_replay_lsn())::float8
+		END as replay_backlog_bytes
 	FROM pg_catalog.pg_stat_wal_receiver
 	`
 )
