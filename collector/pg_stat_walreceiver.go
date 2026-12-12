@@ -15,7 +15,6 @@ package collector
 import (
 	"context"
 	"database/sql"
-	"fmt"
 
 	"github.com/go-kit/log"
 	"github.com/percona/postgres_exporter/distribution"
@@ -93,40 +92,39 @@ var (
 		prometheus.Labels{},
 	)
 
-	pgStatWalColumnQuery = `
-	SELECT
-		column_name
-	FROM information_schema.columns
-	WHERE
-		table_name = 'pg_stat_wal_receiver' and
-		column_name = 'flushed_lsn'
-	`
-
-	// The %s is flushed_lsn, which is selected only when the column exists.
-	// Its position has to match where rows.Scan binds it in Update, which is
-	// between receive_start_tli and received_tli. It used to sit one column
-	// earlier, so on every server that has the column, and all supported
-	// versions do, flushed_lsn was scanned into receive_start_tli and
-	// receive_start_tli into flushed_lsn. Each metric carried the other's
-	// value: a timeline number reported as a log position and a log position
-	// reported as a timeline.
+	// flushed_lsn sits between receive_start_tli and received_tli, matching
+	// where rows.Scan binds it in Update. It used to sit one column earlier,
+	// so flushed_lsn was scanned into receive_start_tli and receive_start_tli
+	// into flushed_lsn. Each metric carried the other's value: a timeline
+	// number reported as a log position and a log position reported as a
+	// timeline.
 	//
 	// The unit tests could not see it. They build their fixture columns in the
 	// order Update scans, and sqlmock hands those back as given without
 	// parsing the SQL, so the fixture agreed with the code and both differed
 	// from the server. TestWalReceiverQueryMatchesScanOrder asks a real server
 	// for the column order instead.
-	pgStatWalReceiverQueryTemplate = `
+	//
+	// The column is selected unconditionally. An information_schema probe used
+	// to run before this query on every scrape to decide whether to ask for
+	// it. Every version this exporter supports has the column, so the probe
+	// spent a round trip per scrape to return the same answer every time, and
+	// the branch it fed had one reachable side.
+	// TestWalReceiverViewHasFlushedLSN holds that premise against a real
+	// server, so a version that ever drops the column fails a test rather than
+	// silently losing the metric.
+	pgStatWalReceiverQuery = `
 	SELECT
 		trim(both '''' from substring(conninfo from 'host=([^ ]*)')) as upstream_host,
 		slot_name,
 		status,
-		(receive_start_lsn- '0/0') %% (2^52)::bigint as receive_start_lsn,
+		(receive_start_lsn- '0/0') % (2^52)::bigint as receive_start_lsn,
 		receive_start_tli,
-		%sreceived_tli,
+		(flushed_lsn - '0/0') % (2^52)::bigint as flushed_lsn,
+		received_tli,
 		extract(epoch from last_msg_send_time) as last_msg_send_time,
 		extract(epoch from last_msg_receipt_time) as last_msg_receipt_time,
-		(latest_end_lsn - '0/0') %% (2^52)::bigint as latest_end_lsn,
+		(latest_end_lsn - '0/0') % (2^52)::bigint as latest_end_lsn,
 		extract(epoch from latest_end_time) as latest_end_time,
 		substring(slot_name from 'repmgr_slot_([0-9]*)') as upstream_node
 	FROM pg_catalog.pg_stat_wal_receiver
@@ -147,28 +145,7 @@ func (c *PGStatWalReceiverCollector) Update(ctx context.Context, instance *insta
 		return Unsupported(UnsupportedDistribution)
 	}
 
-	hasFlushedLSNRows, err := db.QueryContext(ctx, pgStatWalColumnQuery)
-	if err != nil {
-		return err
-	}
-
-	hasFlushedLSN := hasFlushedLSNRows.Next()
-	// This Next decides which query runs next, so an error here picks the
-	// wrong one silently.
-	if err := hasFlushedLSNRows.Err(); err != nil {
-		hasFlushedLSNRows.Close()
-		return err
-	}
-	var query string
-	if hasFlushedLSN {
-		query = fmt.Sprintf(pgStatWalReceiverQueryTemplate, "(flushed_lsn - '0/0') % (2^52)::bigint as flushed_lsn,\n")
-	} else {
-		query = fmt.Sprintf(pgStatWalReceiverQueryTemplate, "")
-	}
-
-	hasFlushedLSNRows.Close()
-
-	rows, err := db.QueryContext(ctx, query)
+	rows, err := db.QueryContext(ctx, pgStatWalReceiverQuery)
 	if err != nil {
 		return err
 	}
@@ -178,14 +155,8 @@ func (c *PGStatWalReceiverCollector) Update(ctx context.Context, instance *insta
 		var receiveStartLsn, receiveStartTli, flushedLsn, receivedTli, latestEndLsn, upstreamNode sql.NullInt64
 		var lastMsgSendTime, lastMsgReceiptTime, latestEndTime sql.NullFloat64
 
-		if hasFlushedLSN {
-			if err := rows.Scan(&upstreamHost, &slotName, &status, &receiveStartLsn, &receiveStartTli, &flushedLsn, &receivedTli, &lastMsgSendTime, &lastMsgReceiptTime, &latestEndLsn, &latestEndTime, &upstreamNode); err != nil {
-				return err
-			}
-		} else {
-			if err := rows.Scan(&upstreamHost, &slotName, &status, &receiveStartLsn, &receiveStartTli, &receivedTli, &lastMsgSendTime, &lastMsgReceiptTime, &latestEndLsn, &latestEndTime, &upstreamNode); err != nil {
-				return err
-			}
+		if err := rows.Scan(&upstreamHost, &slotName, &status, &receiveStartLsn, &receiveStartTli, &flushedLsn, &receivedTli, &lastMsgSendTime, &lastMsgReceiptTime, &latestEndLsn, &latestEndTime, &upstreamNode); err != nil {
+			return err
 		}
 		// A label the server did not report is published empty, which
 		// Prometheus reads as absent. It used to skip the row: an ordinary
@@ -217,7 +188,7 @@ func (c *PGStatWalReceiverCollector) Update(ctx context.Context, instance *insta
 		emit(statWalReceiverReceiveStartTli, prometheus.GaugeValue,
 			float64(receiveStartTli.Int64), receiveStartTli.Valid)
 		emit(statWalReceiverFlushedLSN, prometheus.CounterValue,
-			float64(flushedLsn.Int64), hasFlushedLSN && flushedLsn.Valid)
+			float64(flushedLsn.Int64), flushedLsn.Valid)
 		emit(statWalReceiverReceivedTli, prometheus.GaugeValue,
 			float64(receivedTli.Int64), receivedTli.Valid)
 		emit(statWalReceiverLastMsgSendTime, prometheus.CounterValue,

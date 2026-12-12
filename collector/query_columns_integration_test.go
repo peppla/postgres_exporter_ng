@@ -24,7 +24,6 @@ package collector
 
 import (
 	"database/sql"
-	"fmt"
 	"os"
 	"testing"
 
@@ -73,56 +72,37 @@ func TestWalReceiverQueryMatchesScanOrder(t *testing.T) {
 	}
 	defer db.Close()
 
-	// The order Update binds, read off its two rows.Scan calls.
-	withFlushed := []string{
+	// The order Update binds, read off its rows.Scan call.
+	wantScan := []string{
 		"upstream_host", "slot_name", "status", "receive_start_lsn",
 		"receive_start_tli", "flushed_lsn", "received_tli",
 		"last_msg_send_time", "last_msg_receipt_time", "latest_end_lsn",
 		"latest_end_time", "upstream_node",
 	}
-	withoutFlushed := []string{
-		"upstream_host", "slot_name", "status", "receive_start_lsn",
-		"receive_start_tli", "received_tli",
-		"last_msg_send_time", "last_msg_receipt_time", "latest_end_lsn",
-		"latest_end_time", "upstream_node",
-	}
 
-	for _, tc := range []struct {
-		name     string
-		flushed  string
-		wantScan []string
-	}{
-		{
-			name:     "with flushed_lsn",
-			flushed:  "(flushed_lsn - '0/0') % (2^52)::bigint as flushed_lsn,\n",
-			wantScan: withFlushed,
-		},
-		{
-			name:     "without flushed_lsn",
-			flushed:  "",
-			wantScan: withoutFlushed,
-		},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			got := columnsOf(t, db, fmt.Sprintf(pgStatWalReceiverQueryTemplate, tc.flushed))
-			if len(got) != len(tc.wantScan) {
-				t.Fatalf("the server returns %d columns, Scan binds %d\n got %v\nscan %v",
-					len(got), len(tc.wantScan), got, tc.wantScan)
-			}
-			for i := range got {
-				if got[i] != tc.wantScan[i] {
-					t.Errorf("column %d: the server returns %q, Scan binds it into %q",
-						i+1, got[i], tc.wantScan[i])
-				}
-			}
-		})
+	got := columnsOf(t, db, pgStatWalReceiverQuery)
+	if len(got) != len(wantScan) {
+		t.Fatalf("the server returns %d columns, Scan binds %d\n got %v\nscan %v",
+			len(got), len(wantScan), got, wantScan)
+	}
+	for i := range got {
+		if got[i] != wantScan[i] {
+			t.Errorf("column %d: the server returns %q, Scan binds it into %q",
+				i+1, got[i], wantScan[i])
+		}
 	}
 }
 
-// TestWalReceiverColumnProbeFindsTheColumn checks the premise of the branch
-// above: on a supported server the probe finds flushed_lsn, so the query with
-// the column is the one that runs.
-func TestWalReceiverColumnProbeFindsTheColumn(t *testing.T) {
+// TestWalReceiverViewHasFlushedLSN holds the premise that lets the query above
+// ask for flushed_lsn without checking first. The collector used to spend an
+// information_schema round trip per scrape establishing this, on versions that
+// all answer yes. The cost belongs in a test that runs once per version, not
+// in every scrape of every standby.
+//
+// This test fails on a version that drops the column, which is the case the
+// probe existed for. The failure is loud and happens in the matrix, rather
+// than the collector quietly publishing one metric fewer.
+func TestWalReceiverViewHasFlushedLSN(t *testing.T) {
 	db, err := sql.Open("postgres", os.Getenv("DATA_SOURCE_NAME"))
 	if err != nil {
 		t.Fatalf("opening a connection: %s", err)
@@ -130,12 +110,16 @@ func TestWalReceiverColumnProbeFindsTheColumn(t *testing.T) {
 	defer db.Close()
 
 	var name string
-	switch err := db.QueryRow(pgStatWalColumnQuery).Scan(&name); {
+	switch err := db.QueryRow(`
+		SELECT column_name
+		FROM information_schema.columns
+		WHERE table_name = 'pg_stat_wal_receiver'
+		  AND column_name = 'flushed_lsn'`).Scan(&name); {
 	case err == sql.ErrNoRows:
-		t.Fatal("the probe found no flushed_lsn column on a supported server")
+		t.Fatal("pg_stat_wal_receiver has no flushed_lsn column on this server, and the collector asks for it unconditionally")
 	case err != nil:
-		t.Fatalf("running the probe: %s", err)
+		t.Fatalf("reading information_schema: %s", err)
 	case name != "flushed_lsn":
-		t.Fatalf("the probe returned %q", name)
+		t.Fatalf("information_schema returned %q", name)
 	}
 }
