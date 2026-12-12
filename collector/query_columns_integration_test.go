@@ -60,7 +60,10 @@ func columnsOf(t *testing.T, db *sql.DB, query string) []string {
 // That is what happened: flushed_lsn was selected one column earlier than it
 // was scanned, so on every server that has the column, and every supported
 // version does, pg_stat_wal_receiver_flushed_lsn reported a timeline number
-// and pg_stat_wal_receiver_receive_start_tli reported a log position.
+// and pg_stat_wal_receiver_receive_start_tli reported a log position. Both
+// position metrics were removed on 2026-12-12, but the two timeline columns
+// are still adjacent integers and still bound by position, so the same
+// mistake is still available to make.
 //
 // The unit tests could not see it. They build their fixture columns in the
 // order Update scans them, and sqlmock returns what it was given without
@@ -75,9 +78,9 @@ func TestWalReceiverQueryMatchesScanOrder(t *testing.T) {
 
 	// The order Update binds, read off its rows.Scan call.
 	wantScan := []string{
-		"upstream_host", "slot_name", "status", "receive_start_lsn",
-		"receive_start_tli", "flushed_lsn", "received_tli",
-		"last_msg_send_time", "last_msg_receipt_time", "latest_end_lsn",
+		"upstream_host", "slot_name", "status",
+		"receive_start_tli", "received_tli",
+		"last_msg_send_time", "last_msg_receipt_time",
 		"latest_end_time", "upstream_node", "replay_backlog_bytes",
 	}
 
@@ -95,7 +98,9 @@ func TestWalReceiverQueryMatchesScanOrder(t *testing.T) {
 }
 
 // TestWalReceiverViewHasFlushedLSN holds the premise that lets the query above
-// ask for flushed_lsn without checking first. The collector used to spend an
+// ask for flushed_lsn without checking first. The column is no longer
+// published as a metric, but the backlog expression subtracts the replay
+// position from it, so the query still depends on it existing. The collector used to spend an
 // information_schema round trip per scrape establishing this, on versions that
 // all answer yes. The cost belongs in a test that runs once per version, not
 // in every scrape of every standby.

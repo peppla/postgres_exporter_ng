@@ -151,18 +151,18 @@ func TestCollectorsReportRowErrors(t *testing.T) {
 			name: "stat_wal_receiver",
 			columns: [][]string{
 				{
-					"upstream_host", "slot_name", "status", "receive_start_lsn",
-					"receive_start_tli", "flushed_lsn", "received_tli",
+					"upstream_host", "slot_name", "status",
+					"receive_start_tli", "received_tli",
 					"last_msg_send_time", "last_msg_receipt_time",
-					"latest_end_lsn", "latest_end_time", "upstream_node",
+					"latest_end_time", "upstream_node",
 					"replay_backlog_bytes",
 				},
 			},
 			queries: [][]driver.Value{
 				{
-					"upstream", "slot", "streaming", int64(1200668684563608), 1,
-					int64(1200668684563609), 1, 1687321275.0, 1687321276.0,
-					int64(1200668684563610), 1687321277.0, 5, 14976096.0,
+					"upstream", "slot", "streaming", 1, 1,
+					1687321275.0, 1687321276.0,
+					1687321277.0, 5, 14976096.0,
 				},
 			},
 			build: factory(NewPGStatWalReceiverCollector),
