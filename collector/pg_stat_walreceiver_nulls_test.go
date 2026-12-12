@@ -54,17 +54,17 @@ func walReceiverRow(t *testing.T, slotName, upstreamNode, replayBacklog interfac
 
 	columns := []string{
 		"upstream_host", "slot_name", "status",
-		"receive_start_lsn", "receive_start_tli", "flushed_lsn", "received_tli",
+		"receive_start_tli", "received_tli",
 		"last_msg_send_time", "last_msg_receipt_time",
-		"latest_end_lsn", "latest_end_time", "upstream_node",
+		"latest_end_time", "upstream_node",
 		"replay_backlog_bytes",
 	}
 	mock.ExpectQuery(sanitizeQuery(pgStatWalReceiverQuery)).WillReturnRows(
 		sqlmock.NewRows(columns).AddRow(
 			"primary.example", slotName, "streaming",
-			int64(1200668684563608), 1687321285, int64(1200668684563609), 1687321280,
+			1687321285, 1687321280,
 			1687321275, 1687321276,
-			int64(1200668684563610), 1687321277, upstreamNode, replayBacklog,
+			1687321277, upstreamNode, replayBacklog,
 		))
 
 	ch := make(chan prometheus.Metric, 32)
@@ -87,13 +87,10 @@ func walReceiverRow(t *testing.T, slotName, upstreamNode, replayBacklog interfac
 // The measurements that are present whatever the slot is, which is what used
 // to be lost with it.
 var walReceiverMeasurements = []string{
-	"pg_stat_wal_receiver_receive_start_lsn",
 	"pg_stat_wal_receiver_receive_start_tli",
-	"pg_stat_wal_receiver_flushed_lsn",
 	"pg_stat_wal_receiver_received_tli",
 	"pg_stat_wal_receiver_last_msg_send_time",
 	"pg_stat_wal_receiver_last_msg_receipt_time",
-	"pg_stat_wal_receiver_latest_end_lsn",
 	"pg_stat_wal_receiver_latest_end_time",
 	"pg_stat_wal_receiver_replay_backlog_bytes",
 }

@@ -651,23 +651,17 @@ The WAL receiver on a standby.
 | Scope | cluster |
 | Labels | `upstream_host`, `slot_name`, `status` |
 | Cardinality | one series per metric on a standby, none on a primary |
-| Reset | the LSNs are taken modulo 2^52 before publishing, so they wrap, and a wrap looks like a counter reset |
+| Reset | none. Every metric in this family is a gauge: two timeline identifiers, three Unix timestamps and the replay backlog. None of them is a counter, so there is no reset to read. The three LSN metrics that were taken modulo 2^52 and wrapped were removed on 2026-12-12, recorded in `docs/breaking-changes.md` |
 | Availability | all versions. Publishes nothing on a primary, where `pg_stat_wal_receiver` is empty, which is a supported collector with nothing to report and counts as a success. Not available on Aurora, where the collector publishes `pg_scrape_collector_unsupported` with `reason="distribution"` and no `pg_scrape_collector_success`. The two cases are different and now read differently. Enabled by default in this exporter. A label the server reports as NULL is published empty, and a measurement it reports as NULL is left out while the rest of the row is published |
 | Partial failure | the collector fails as a unit |
 
-The LSN and time metrics are published as counters. A timestamp is not a
-counter, and an LSN taken modulo 2^52 is not one either.
-
 | metric | type | unit | versions | what it measures |
 | --- | --- | --- | --- | --- |
-| `pg_stat_wal_receiver_receive_start_lsn` | counter | bytes of WAL, modulo 2^52 | 15-19 | The first log position used when the receiver started. |
 | `pg_stat_wal_receiver_receive_start_tli` | gauge | timeline | 15-19 | The first timeline used when the receiver started. |
-| `pg_stat_wal_receiver_flushed_lsn` | counter | bytes of WAL, modulo 2^52 | 15-19 | The last position received and flushed to disk. |
 | `pg_stat_wal_receiver_received_tli` | gauge | timeline | 15-19 | The timeline of the last position received. |
-| `pg_stat_wal_receiver_last_msg_send_time` | counter | seconds since the epoch | 15-19 | When the upstream sender sent its last message. |
-| `pg_stat_wal_receiver_last_msg_receipt_time` | counter | seconds since the epoch | 15-19 | When this server received it. The difference from the send time is the one-way delay, assuming the clocks agree. |
-| `pg_stat_wal_receiver_latest_end_lsn` | counter | bytes of WAL, modulo 2^52 | 15-19 | The last position reported back to the sender. |
-| `pg_stat_wal_receiver_latest_end_time` | counter | seconds since the epoch | 15-19 | When that was reported. |
+| `pg_stat_wal_receiver_last_msg_send_time` | gauge | seconds since the epoch | 15-19 | When the upstream sender sent its last message. |
+| `pg_stat_wal_receiver_last_msg_receipt_time` | gauge | seconds since the epoch | 15-19 | When this server received it. The difference from the send time is the one-way delay, assuming the clocks agree. |
+| `pg_stat_wal_receiver_latest_end_time` | gauge | seconds since the epoch | 15-19 | When that was reported. |
 | `pg_stat_wal_receiver_upstream_node` | gauge | node id | 15-19 | The upstream node id, parsed out of a `repmgr_slot_N` slot name. Absent unless the slot follows that convention. |
 | `pg_stat_wal_receiver_replay_backlog_bytes` | gauge | bytes of WAL | 15-19 | Received and flushed to disk on this standby and not yet replayed. The server computes it from two positions it holds at one instant. Absent, not zero, when there is no active WAL receiver, which covers a primary, a promoted standby, and recovery from archives with no streaming connection. |
 
@@ -749,18 +743,26 @@ Thirteen bgwriter metrics are published twice under two names with identical
 values, which is 13 wasted series per server and two names a query could pick
 from with no way to tell they are the same.
 
-Sixty-four counters do not end in `_total`. The convention is not decoration:
+Fifty-nine counters do not end in `_total`. The convention is not decoration:
 tooling that distinguishes counters from gauges by name gets these wrong.
-`collector/metric_catalog_test.go` records all sixty-four so that no new one
+`collector/metric_catalog_test.go` records all fifty-nine so that no new one
 joins them.
 
-Seven timestamps are published as counters, in the bgwriter, stat_database and
-wal receiver families. A timestamp goes backwards when something is reset, and
-a counter that goes backwards is read as a counter reset, so `rate()` over one
-of these produces a number that means nothing.
+This paragraph said sixty-four until 2026-12-12 and the list held sixty-five,
+because `pg_stat_user_tables_n_tup_newpage_upd` was added to the list without
+the count being changed. Six wal receiver names then left it, three removed
+and three corrected to gauges.
 
-Three WAL positions are published as counters after being taken modulo 2^52.
-They wrap, and a wrap is indistinguishable from a reset.
+Four timestamps are published as counters, in the bgwriter and stat_database
+families. A timestamp goes backwards when something is reset, and a counter
+that goes backwards is read as a counter reset, so `rate()` over one of these
+produces a number that means nothing.
+
+The wal receiver family had three more of these and three WAL positions
+published as counters after being taken modulo 2^52, where a wrap was
+indistinguishable from a reset. On 2026-12-12 the timestamps became gauges and
+the positions were removed, so no published metric is taken modulo 2^52 any
+more. `docs/breaking-changes.md` records it.
 
 Time is published in two units. `pg_stat_statements` divides PostgreSQL's
 milliseconds into seconds; bgwriter, stat_database, stat_io and

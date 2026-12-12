@@ -37,21 +37,9 @@ func NewPGStatWalReceiverCollector(config collectorConfig) (Collector, error) {
 
 var (
 	labelCats                      = []string{"upstream_host", "slot_name", "status"}
-	statWalReceiverReceiveStartLsn = prometheus.NewDesc(
-		prometheus.BuildFQName(namespace, statWalReceiverSubsystem, "receive_start_lsn"),
-		"First write-ahead log location used when WAL receiver is started represented as a decimal",
-		labelCats,
-		prometheus.Labels{},
-	)
 	statWalReceiverReceiveStartTli = prometheus.NewDesc(
 		prometheus.BuildFQName(namespace, statWalReceiverSubsystem, "receive_start_tli"),
 		"First timeline number used when WAL receiver is started",
-		labelCats,
-		prometheus.Labels{},
-	)
-	statWalReceiverFlushedLSN = prometheus.NewDesc(
-		prometheus.BuildFQName(namespace, statWalReceiverSubsystem, "flushed_lsn"),
-		"Last write-ahead log location already received and flushed to disk, the initial value of this field being the first log location used when WAL receiver is started represented as a decimal",
 		labelCats,
 		prometheus.Labels{},
 	)
@@ -70,12 +58,6 @@ var (
 	statWalReceiverLastMsgReceiptTime = prometheus.NewDesc(
 		prometheus.BuildFQName(namespace, statWalReceiverSubsystem, "last_msg_receipt_time"),
 		"Send time of last message received from origin WAL sender",
-		labelCats,
-		prometheus.Labels{},
-	)
-	statWalReceiverLatestEndLsn = prometheus.NewDesc(
-		prometheus.BuildFQName(namespace, statWalReceiverSubsystem, "latest_end_lsn"),
-		"Last write-ahead log location reported to origin WAL sender as integer",
 		labelCats,
 		prometheus.Labels{},
 	)
@@ -144,13 +126,10 @@ var (
 		trim(both '''' from substring(conninfo from 'host=([^ ]*)')) as upstream_host,
 		slot_name,
 		status,
-		(receive_start_lsn- '0/0') % (2^52)::bigint as receive_start_lsn,
 		receive_start_tli,
-		(flushed_lsn - '0/0') % (2^52)::bigint as flushed_lsn,
 		received_tli,
 		extract(epoch from last_msg_send_time) as last_msg_send_time,
 		extract(epoch from last_msg_receipt_time) as last_msg_receipt_time,
-		(latest_end_lsn - '0/0') % (2^52)::bigint as latest_end_lsn,
 		extract(epoch from latest_end_time) as latest_end_time,
 		substring(slot_name from 'repmgr_slot_([0-9]*)') as upstream_node,
 		CASE
@@ -182,10 +161,10 @@ func (c *PGStatWalReceiverCollector) Update(ctx context.Context, instance *insta
 	defer rows.Close()
 	for rows.Next() {
 		var upstreamHost, slotName, status sql.NullString
-		var receiveStartLsn, receiveStartTli, flushedLsn, receivedTli, latestEndLsn, upstreamNode sql.NullInt64
+		var receiveStartTli, receivedTli, upstreamNode sql.NullInt64
 		var lastMsgSendTime, lastMsgReceiptTime, latestEndTime, replayBacklog sql.NullFloat64
 
-		if err := rows.Scan(&upstreamHost, &slotName, &status, &receiveStartLsn, &receiveStartTli, &flushedLsn, &receivedTli, &lastMsgSendTime, &lastMsgReceiptTime, &latestEndLsn, &latestEndTime, &upstreamNode, &replayBacklog); err != nil {
+		if err := rows.Scan(&upstreamHost, &slotName, &status, &receiveStartTli, &receivedTli, &lastMsgSendTime, &lastMsgReceiptTime, &latestEndTime, &upstreamNode, &replayBacklog); err != nil {
 			return err
 		}
 		// A label the server did not report is published empty, which
@@ -213,21 +192,15 @@ func (c *PGStatWalReceiverCollector) Update(ctx context.Context, instance *insta
 			}
 		}
 
-		emit(statWalReceiverReceiveStartLsn, prometheus.CounterValue,
-			float64(receiveStartLsn.Int64), receiveStartLsn.Valid)
 		emit(statWalReceiverReceiveStartTli, prometheus.GaugeValue,
 			float64(receiveStartTli.Int64), receiveStartTli.Valid)
-		emit(statWalReceiverFlushedLSN, prometheus.CounterValue,
-			float64(flushedLsn.Int64), flushedLsn.Valid)
 		emit(statWalReceiverReceivedTli, prometheus.GaugeValue,
 			float64(receivedTli.Int64), receivedTli.Valid)
-		emit(statWalReceiverLastMsgSendTime, prometheus.CounterValue,
+		emit(statWalReceiverLastMsgSendTime, prometheus.GaugeValue,
 			lastMsgSendTime.Float64, lastMsgSendTime.Valid)
-		emit(statWalReceiverLastMsgReceiptTime, prometheus.CounterValue,
+		emit(statWalReceiverLastMsgReceiptTime, prometheus.GaugeValue,
 			lastMsgReceiptTime.Float64, lastMsgReceiptTime.Valid)
-		emit(statWalReceiverLatestEndLsn, prometheus.CounterValue,
-			float64(latestEndLsn.Int64), latestEndLsn.Valid)
-		emit(statWalReceiverLatestEndTime, prometheus.CounterValue,
+		emit(statWalReceiverLatestEndTime, prometheus.GaugeValue,
 			latestEndTime.Float64, latestEndTime.Valid)
 		emit(statWalReceiverUpstreamNode, prometheus.GaugeValue,
 			float64(upstreamNode.Int64), upstreamNode.Valid)

@@ -36,7 +36,7 @@ name that says what it is rather than that it came from a file.
 | `pg_custom_replication_slots_restart_lsn_bytes` | `pg_replication_slot_slot_restart_lsn` |
 | `pg_custom_replication_slots_confirmed_flush_lsn_bytes` | `pg_replication_slot_slot_confirmed_flush_lsn` |
 | `pg_custom_database_size_custom_bytes` | `pg_database_size_bytes` |
-| `pg_custom_stat_wal_receiver_latest_end_lsn_bytes` | `pg_stat_wal_receiver_latest_end_lsn` |
+| `pg_custom_stat_wal_receiver_latest_end_lsn_bytes` | removed, see below |
 | `pg_custom_stat_wal_receiver_latest_end_time_seconds` | `pg_stat_wal_receiver_latest_end_time` |
 | `pg_custom_stat_wal_receiver_last_msg_send_time_seconds` | `pg_stat_wal_receiver_last_msg_send_time` |
 | `pg_custom_stat_wal_receiver_last_msg_receipt_time_seconds` | `pg_stat_wal_receiver_last_msg_receipt_time` |
@@ -56,6 +56,44 @@ with the runs in `notes/evidence/wal-receiver-rate-separation`.
 samples at 4.9 MB of WAL per second the two differed in 3 of them, and over 30
 seconds they advanced by the same 146131840 bytes. A separate series for it
 would carry the same rate under a second name.
+
+## The WAL receiver positions, 2026-12-12
+
+Three metrics were removed and three changed type. Nothing replaces the three
+that went.
+
+| removed | |
+| --- | --- |
+| `pg_stat_wal_receiver_receive_start_lsn` | the position the receiver started from |
+| `pg_stat_wal_receiver_flushed_lsn` | the last position received and flushed |
+| `pg_stat_wal_receiver_latest_end_lsn` | the last position reported to the sender |
+
+| type corrected | was | is |
+| --- | --- | --- |
+| `pg_stat_wal_receiver_latest_end_time` | counter | gauge |
+| `pg_stat_wal_receiver_last_msg_send_time` | counter | gauge |
+| `pg_stat_wal_receiver_last_msg_receipt_time` | counter | gauge |
+
+The three positions were published as counters after being taken modulo 2^52.
+A wrap was indistinguishable from a counter reset, so `rate()` over one of them
+produced a number that meant nothing at the wrap and was right elsewhere, which
+is harder to notice than being wrong throughout.
+
+They were also redundant. Measured over 120 samples on a standby taking 4.9 MB
+of WAL per second, the receive, write, flush and replay positions advanced
+within 600 bytes of each other across 146 MB. Four positions carried one rate.
+What distinguishes the four is the distance between them, which is now
+published directly as `pg_stat_wal_receiver_replay_backlog_bytes` and computed
+by the server from two positions it holds at one instant.
+
+The three timestamps stay because they answer a different question, the
+freshness of the receiver's last contact. They are gauges because a timestamp
+goes backwards when something is reset and a counter that goes backwards reads
+as a reset. Their values are unchanged, still Unix seconds. Do not apply
+`rate()` to them.
+
+With the three positions gone, no metric this exporter publishes is taken
+modulo 2^52.
 
 `lag_time_seconds` is the age of the receiver's last report, not replication
 lag. With replay paused and the standby 51514936 bytes behind, it stayed under
