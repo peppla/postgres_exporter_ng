@@ -14,7 +14,6 @@ package collector
 
 import (
 	"context"
-	"fmt"
 	"testing"
 
 	"github.com/DATA-DOG/go-sqlmock"
@@ -23,10 +22,7 @@ import (
 	"github.com/smartystreets/goconvey/convey"
 )
 
-var queryWithFlushedLSN = fmt.Sprintf(pgStatWalReceiverQueryTemplate, "(flushed_lsn - '0/0') % (2^52)::bigint as flushed_lsn,\n")
-var queryWithNoFlushedLSN = fmt.Sprintf(pgStatWalReceiverQueryTemplate, "")
-
-func TestPGStatWalReceiverCollectorWithFlushedLSN(t *testing.T) {
+func TestPGStatWalReceiverCollector(t *testing.T) {
 	db, mock, err := sqlmock.New()
 	if err != nil {
 		t.Fatalf("Error opening a stub db connection: %s", err)
@@ -41,17 +37,6 @@ func TestPGStatWalReceiverCollectorWithFlushedLSN(t *testing.T) {
 	defer db.Close()
 
 	inst := &instance{db: db, dsn: unseenHost("walreceiver")}
-	infoSchemaColumns := []string{
-		"column_name",
-	}
-
-	infoSchemaRows := sqlmock.NewRows(infoSchemaColumns).
-		AddRow(
-			"flushed_lsn",
-		)
-
-	mock.ExpectQuery(sanitizeQuery(pgStatWalColumnQuery)).WillReturnRows(infoSchemaRows)
-
 	columns := []string{
 		"upstream_host",
 		"slot_name",
@@ -82,7 +67,7 @@ func TestPGStatWalReceiverCollectorWithFlushedLSN(t *testing.T) {
 			5,
 		)
 
-	mock.ExpectQuery(sanitizeQuery(queryWithFlushedLSN)).WillReturnRows(rows)
+	mock.ExpectQuery(sanitizeQuery(pgStatWalReceiverQuery)).WillReturnRows(rows)
 
 	ch := make(chan prometheus.Metric)
 	go func() {
@@ -103,89 +88,6 @@ func TestPGStatWalReceiverCollectorWithFlushedLSN(t *testing.T) {
 		{labels: labelMap{"upstream_host": "foo", "slot_name": "bar", "status": "stopping"}, value: 1200668684563610, metricType: dto.MetricType_COUNTER},
 		{labels: labelMap{"upstream_host": "foo", "slot_name": "bar", "status": "stopping"}, value: 1687321277, metricType: dto.MetricType_COUNTER},
 		{labels: labelMap{"upstream_host": "foo", "slot_name": "bar", "status": "stopping"}, value: 5, metricType: dto.MetricType_GAUGE},
-	}
-	convey.Convey("Metrics comparison", t, func() {
-		for _, expect := range expected {
-			m := readMetric(<-ch)
-			convey.So(expect, convey.ShouldResemble, m)
-		}
-	})
-	if err := mock.ExpectationsWereMet(); err != nil {
-		t.Errorf("there were unfulfilled exceptions: %s", err)
-	}
-
-}
-
-func TestPGStatWalReceiverCollectorWithNoFlushedLSN(t *testing.T) {
-	db, mock, err := sqlmock.New()
-	if err != nil {
-		t.Fatalf("Error opening a stub db connection: %s", err)
-	}
-
-	// A standard server, stubbed because this collector asks before it
-	// measures. An unseen host so the answer is not served from the cache
-	// another test filled in.
-	mock.ExpectQuery("aurora_version").
-		WillReturnRows(sqlmock.NewRows([]string{"exists"}).AddRow(false))
-
-	defer db.Close()
-
-	inst := &instance{db: db, dsn: unseenHost("walreceiver")}
-	infoSchemaColumns := []string{
-		"column_name",
-	}
-
-	infoSchemaRows := sqlmock.NewRows(infoSchemaColumns)
-
-	mock.ExpectQuery(sanitizeQuery(pgStatWalColumnQuery)).WillReturnRows(infoSchemaRows)
-
-	columns := []string{
-		"upstream_host",
-		"slot_name",
-		"status",
-		"receive_start_lsn",
-		"receive_start_tli",
-		"received_tli",
-		"last_msg_send_time",
-		"last_msg_receipt_time",
-		"latest_end_lsn",
-		"latest_end_time",
-		"upstream_node",
-	}
-	rows := sqlmock.NewRows(columns).
-		AddRow(
-			"foo",
-			"bar",
-			"starting",
-			int64(1200668684563608),
-			1687321285,
-			1687321280,
-			1687321275,
-			1687321276,
-			int64(1200668684563610),
-			1687321277,
-			5,
-		)
-	mock.ExpectQuery(sanitizeQuery(queryWithNoFlushedLSN)).WillReturnRows(rows)
-
-	ch := make(chan prometheus.Metric)
-	go func() {
-		defer close(ch)
-		c := PGStatWalReceiverCollector{}
-
-		if err := c.Update(context.Background(), inst, ch); err != nil {
-			t.Errorf("Error calling PgStatWalReceiverCollector.Update: %s", err)
-		}
-	}()
-	expected := []MetricResult{
-		{labels: labelMap{"upstream_host": "foo", "slot_name": "bar", "status": "starting"}, value: 1200668684563608, metricType: dto.MetricType_COUNTER},
-		{labels: labelMap{"upstream_host": "foo", "slot_name": "bar", "status": "starting"}, value: 1687321285, metricType: dto.MetricType_GAUGE},
-		{labels: labelMap{"upstream_host": "foo", "slot_name": "bar", "status": "starting"}, value: 1687321280, metricType: dto.MetricType_GAUGE},
-		{labels: labelMap{"upstream_host": "foo", "slot_name": "bar", "status": "starting"}, value: 1687321275, metricType: dto.MetricType_COUNTER},
-		{labels: labelMap{"upstream_host": "foo", "slot_name": "bar", "status": "starting"}, value: 1687321276, metricType: dto.MetricType_COUNTER},
-		{labels: labelMap{"upstream_host": "foo", "slot_name": "bar", "status": "starting"}, value: 1200668684563610, metricType: dto.MetricType_COUNTER},
-		{labels: labelMap{"upstream_host": "foo", "slot_name": "bar", "status": "starting"}, value: 1687321277, metricType: dto.MetricType_COUNTER},
-		{labels: labelMap{"upstream_host": "foo", "slot_name": "bar", "status": "starting"}, value: 5, metricType: dto.MetricType_GAUGE},
 	}
 	convey.Convey("Metrics comparison", t, func() {
 		for _, expect := range expected {

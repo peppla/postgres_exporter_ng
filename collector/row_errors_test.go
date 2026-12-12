@@ -148,12 +148,8 @@ func TestCollectorsReportRowErrors(t *testing.T) {
 			build:   factory(NewPGStatIOCollector),
 		},
 		{
-			// Two queries: the column probe, then the view itself. The probe
-			// has its own case below, because this harness fails the last
-			// query and the probe is the first.
 			name: "stat_wal_receiver",
 			columns: [][]string{
-				{"column_name"},
 				{
 					"upstream_host", "slot_name", "status", "receive_start_lsn",
 					"receive_start_tli", "flushed_lsn", "received_tli",
@@ -162,7 +158,6 @@ func TestCollectorsReportRowErrors(t *testing.T) {
 				},
 			},
 			queries: [][]driver.Value{
-				{"flushed_lsn"},
 				{
 					"upstream", "slot", "streaming", int64(1200668684563608), 1,
 					int64(1200668684563609), 1, 1687321275.0, 1687321276.0,
@@ -219,47 +214,5 @@ func factory(create func(collectorConfig) (Collector, error)) func() Collector {
 			panic(err)
 		}
 		return c
-	}
-}
-
-// TestWalReceiverProbeReportsRowErrors covers the one iterator in this
-// repository whose result is a decision rather than a metric.
-//
-// The probe asks whether pg_stat_wal_receiver has a flushed_lsn column, and
-// reads the answer from whether Next returns a row. False means the column is
-// absent and also means the lookup failed, so without the Err check a failed
-// probe silently selects the query for a server that does not have the column
-// and drops flushed_lsn from one that does.
-func TestWalReceiverProbeReportsRowErrors(t *testing.T) {
-	db, mock, err := sqlmock.New()
-	if err != nil {
-		t.Fatalf("opening a stub connection: %s", err)
-	}
-	defer db.Close()
-
-	// The distribution check runs before any of this collector's own queries.
-	// Its answer is cached per host:port, so this test carries a dsn of its
-	// own and the query runs here whatever else has run before.
-	mock.ExpectQuery("aurora_version").
-		WillReturnRows(sqlmock.NewRows([]string{"exists"}).AddRow(false))
-
-	// The probe returns no row and fails, which is what a cancelled or broken
-	// lookup looks like from Next alone.
-	mock.ExpectQuery(sanitizeQuery(pgStatWalColumnQuery)).
-		WillReturnRows(sqlmock.NewRows([]string{"column_name"}).
-			AddRow("flushed_lsn").RowError(0, errRowFailure))
-
-	ch, wait := drainMetrics()
-	err = factory(NewPGStatWalReceiverCollector)().Update(context.Background(),
-		&instance{db: db, dsn: unseenHost("walreceiver-probe")}, ch)
-	wait()
-
-	if !errors.Is(err, errRowFailure) {
-		t.Errorf("the probe swallowed its row error and chose a query anyway: got %v", err)
-	}
-	// The second query must not have run. If it did, the collector decided
-	// which columns the server has from a failed lookup.
-	if err := mock.ExpectationsWereMet(); err != nil {
-		t.Errorf("there were unfulfilled expectations: %s", err)
 	}
 }

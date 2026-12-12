@@ -52,16 +52,13 @@ func walReceiverRow(t *testing.T, slotName, upstreamNode interface{}) map[string
 
 	defer db.Close()
 
-	mock.ExpectQuery(sanitizeQuery(pgStatWalColumnQuery)).WillReturnRows(
-		sqlmock.NewRows([]string{"column_name"}).AddRow("flushed_lsn"))
-
 	columns := []string{
 		"upstream_host", "slot_name", "status",
 		"receive_start_lsn", "receive_start_tli", "flushed_lsn", "received_tli",
 		"last_msg_send_time", "last_msg_receipt_time",
 		"latest_end_lsn", "latest_end_time", "upstream_node",
 	}
-	mock.ExpectQuery(sanitizeQuery(queryWithFlushedLSN)).WillReturnRows(
+	mock.ExpectQuery(sanitizeQuery(pgStatWalReceiverQuery)).WillReturnRows(
 		sqlmock.NewRows(columns).AddRow(
 			"primary.example", slotName, "streaming",
 			int64(1200668684563608), 1687321285, int64(1200668684563609), 1687321280,
