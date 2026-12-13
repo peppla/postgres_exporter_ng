@@ -300,10 +300,24 @@ catalogue once however many collectors can produce it.
 
 The measurement is not the same one `replication` makes. There the lag is the
 age of the last replayed transaction, computed by the server about itself.
-Here it is the worst reader lag the cluster reports. They answer the same
-question and they are not interchangeable to within a second. On a server in
-recovery whose lag the cluster does not report, the value is absent rather than
-zero.
+Here it is the largest lag `aurora_replica_status()` reports. They answer the
+same question and they are not interchangeable to within a second. On a server
+in recovery whose lag the cluster does not report, the value is absent rather
+than zero.
+
+One thing about this metric is not established. `aurora_replica_status()`
+describes the cluster, so if a reader sees a row for every instance then every
+reader publishes the same number, the worst lag anywhere in the cluster,
+instead of its own. An alert on that fires for healthy readers and names the
+wrong instance.
+
+This is inherited from `queries-mr.yaml`, which computed it the same way
+against real Aurora for years. It is kept rather than corrected because
+nothing in this project can test Aurora, and narrowing it would mean guessing
+at a function we cannot confirm exists. Settling it takes one reading of
+`aurora_replica_status()` from a reader in a real cluster. Until then, read
+this metric on an Aurora reader as a cluster-level figure rather than an
+instance-level one.
 
 ## replication
 

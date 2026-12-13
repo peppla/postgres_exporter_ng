@@ -1,5 +1,20 @@
 ## [Unreleased]
 
+* [FEATURE] An `aurora_replication` collector publishes
+  `pg_replication_lag_seconds` and `pg_replication_is_replica` on Amazon
+  Aurora, from `aurora_replica_status()`. The `replication` collector cannot
+  run there, so an Aurora server published no replication lag at all once the
+  shipped query files went. The two collectors are mutually exclusive by
+  distribution and use the same metric names, so a dashboard asks one question
+  on either. The measurement underneath differs and `docs/metric-catalog.md`
+  says how, including one thing about it that is not settled.
+* [CHANGE] Because `aurora_replication` is enabled by default and reports
+  unsupported off Aurora, every non-Aurora server now publishes
+  `pg_scrape_collector_unsupported{collector="aurora_replication",reason="distribution"}`
+  on every scrape. Nothing breaks. A dashboard built on
+  `pg_scrape_collector_unsupported` sees one permanent hit it did not see
+  before, and `--no-collector.aurora_replication` removes it.
+
 * [CHANGE] The three `state` values have defaults now: 64 collection profiles,
   256 probe connections, and an idle window of 24 hours. The section had none
   before, so an exporter without one refused nothing and released nothing, and

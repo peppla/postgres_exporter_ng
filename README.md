@@ -304,6 +304,11 @@ This will build the docker image as `prometheuscommunity/postgres_exporter:${bra
   Show context-sensitive help (also try --help-long and --help-man).
 
 
+* `[no-]collector.aurora_replication`
+  Enable the `aurora_replication` collector (default: enabled). It runs only on
+  Amazon Aurora. On any other server it reports itself unsupported, which costs
+  one series per scrape and no queries.
+
 * `[no-]collector.database`
   Enable the `database` collector (default: enabled).
 
@@ -347,7 +352,7 @@ This will build the docker image as `prometheuscommunity/postgres_exporter:${bra
   Enable the `stat_user_tables` collector (default: enabled).
 
 * `[no-]collector.stat_wal_receiver`
-  Enable the `stat_wal_receiver` collector (default: disabled).
+  Enable the `stat_wal_receiver` collector (default: enabled).
 
 * `[no-]collector.statio_user_indexes`
   Enable the `statio_user_indexes` collector (default: disabled).

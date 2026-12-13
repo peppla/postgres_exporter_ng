@@ -54,22 +54,35 @@ func NewPGAuroraReplicationCollector(collectorConfig) (Collector, error) {
 	return &PGAuroraReplicationCollector{}, nil
 }
 
-// The descriptors are the replication collector's. Same subsystem, same names,
-// same meaning to a reader. Only the source differs.
+// This collector declares no descriptors. It emits the replication
+// collector's, pgReplicationLag and pgReplicationIsReplica.
+//
+// An earlier version declared its own pair with the same names. Nothing
+// caught it, and that is the point: metric_catalog_test.go keys what a
+// collector emits by metric name, so of two descriptors sharing a name only
+// one is ever examined, and the drift checks on value type and help text
+// silently stopped covering this file. Publishing is_replica as Untyped, or
+// writing a help string that said the opposite of the truth, passed every
+// test. One name, one descriptor, and those checks work again.
 var (
-	pgAuroraReplicationLag = prometheus.NewDesc(
-		prometheus.BuildFQName(namespace, replicationSubsystem, "lag_seconds"),
-		"Replication lag behind master in seconds",
-		[]string{}, nil,
-	)
-	pgAuroraReplicationIsReplica = prometheus.NewDesc(
-		prometheus.BuildFQName(namespace, replicationSubsystem, "is_replica"),
-		"Indicates if the server is a replica",
-		[]string{}, nil,
-	)
-
-	// MAX over the readers, because a writer sees a row per reader and the
-	// worst one is what a lag alert is about.
+	// MAX runs only on a reader. The writer takes the zero arm, because a
+	// server that is not in recovery is not behind anything.
+	//
+	// What MAX is taken over is not settled. aurora_replica_status() reports
+	// the cluster, so if a reader sees a row per instance then every reader in
+	// a cluster publishes the same number, the worst lag anywhere, rather than
+	// its own. An alert on this metric would then fire on healthy readers and
+	// name the wrong instance.
+	//
+	// This is the behaviour of the query file it replaces, which ran against
+	// real Aurora for years, and it is kept rather than changed because
+	// nothing here can test Aurora. Narrowing it to this instance would mean
+	// guessing at an Aurora function this project cannot verify exists, and a
+	// guess that is wrong is worse than a known inherited behaviour.
+	//
+	// docs/metric-catalog.md states the uncertainty rather than hiding it.
+	// Resolving it needs one reading of aurora_replica_status() from a reader
+	// in a real cluster.
 	//
 	// The retired query file wrapped this in COALESCE(..., 0), which reported
 	// a reader as fully caught up whenever the cluster had nothing to say. No
@@ -107,8 +120,8 @@ func (c *PGAuroraReplicationCollector) Update(ctx context.Context, instance *ins
 	}
 
 	if lag.Valid {
-		ch <- prometheus.MustNewConstMetric(pgAuroraReplicationLag, prometheus.GaugeValue, lag.Float64)
+		ch <- prometheus.MustNewConstMetric(pgReplicationLag, prometheus.GaugeValue, lag.Float64)
 	}
-	ch <- prometheus.MustNewConstMetric(pgAuroraReplicationIsReplica, prometheus.GaugeValue, float64(isReplica))
+	ch <- prometheus.MustNewConstMetric(pgReplicationIsReplica, prometheus.GaugeValue, float64(isReplica))
 	return nil
 }

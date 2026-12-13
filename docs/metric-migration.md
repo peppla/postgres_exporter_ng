@@ -101,7 +101,7 @@ so adding a database needs no configuration change.
 | --- | --- | --- |
 | `pg_database` | the `database` collector | fully covered, and duplicated today |
 | `pg_postmaster` | the `postmaster` collector | covered, and the collector is enabled now |
-| `pg_replication` | the `replication` collector, as `pg_replication_lag_seconds` | covered under a different name, and calculated differently |
+| `pg_replication` | the `replication` collector off Aurora and the `aurora_replication` collector on it, both as `pg_replication_lag_seconds` | covered under a different name, and calculated differently |
 
 The replication lag is not only a rename. The query file computes the lag from
 the timestamp of the last replayed transaction whenever the server is in
@@ -118,12 +118,23 @@ number rather than in the name. A threshold set against the file's value will
 behave differently against the collector's, and an alert on "lag above a few
 seconds" will stop firing on idle standbys that were never behind.
 
-The file also carries an Aurora-specific query, selected by distribution. The
-collector returns without metrics on Aurora. Aurora support is not settled in
-the supported-distribution contract, and that has to be resolved before this
-file can be called fully replaced: today, retiring it would take replication
-lag away from Aurora entirely. No Aurora instance was tested here, and this
-is read from the query file and the collector rather than measured.
+The file also carries an Aurora-specific query, selected by distribution.
+
+That was the blocker on retiring this file, and it is answered. The
+`aurora_replication` collector reads `aurora_replica_status()` the way the
+file did, runs only on Aurora, and reports unsupported everywhere else, which
+is the mirror of what the `replication` collector does. Both publish
+`pg_replication_lag_seconds`, so a dashboard asks one question either way.
+
+Two things are deliberately not the same. The file wrapped the lag in
+`COALESCE(..., 0)`, publishing a reader with no reported lag as fully caught
+up; the collector leaves it absent. And what the maximum is taken over on a
+reader is not established, which `docs/metric-catalog.md` states in full.
+
+Still not measured against Aurora. Both the file's behaviour and the
+collector's are read from the SQL. The collector's query text is exercised
+against a stock PostgreSQL with a stand-in `aurora_replica_status()`, which
+pins the SQL and establishes nothing about Aurora.
 
 Everything else this file produces has a replacement that is switched on.
 

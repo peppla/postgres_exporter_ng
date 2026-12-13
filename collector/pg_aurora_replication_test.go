@@ -141,3 +141,43 @@ func TestAConfirmedNonAuroraReportsUnsupported(t *testing.T) {
 		t.Errorf("%s", err)
 	}
 }
+
+// TestLabelFreeCollectorsAreClusterScoped pins the scope of every collector
+// that publishes a series with no labels.
+//
+// A database-scoped collector runs once per selected database. A collector
+// with no labels emits the same name and the same empty label set each time,
+// and prometheus.Registry.Gather rejects the second as "collected before with
+// the same name and label values". On /metrics the handler continues on error
+// and the samples simply vanish; on /probe it is a 500 for the whole target.
+//
+// Nothing else checks this. Changing aurora_replication to scopeDatabase left
+// the whole suite green, which is how this test came to be written.
+func TestLabelFreeCollectorsAreClusterScoped(t *testing.T) {
+	labelFree := []string{
+		"replication",
+		auroraReplicationCollectorName,
+		"postmaster",
+	}
+
+	cluster := map[string]bool{}
+	for _, name := range ClusterScopedCollectors() {
+		cluster[name] = true
+	}
+	// A collector disabled by default would be absent from that list for a
+	// reason that has nothing to do with scope, so read the scope directly.
+	for _, name := range labelFree {
+		scope, ok := collectorScopes[name]
+		if !ok {
+			t.Errorf("%s is not registered, so this test is pinning a collector that no longer exists", name)
+			continue
+		}
+		if scope != scopeCluster {
+			t.Errorf("%s publishes label-free series and is %s-scoped. Run once per database it emits duplicate name and label pairs, which Gather rejects: samples disappear from /metrics and /probe returns 500",
+				name, scope)
+		}
+	}
+	if len(labelFree) == 0 {
+		t.Fatal("no collectors were checked, so this test proves nothing")
+	}
+}

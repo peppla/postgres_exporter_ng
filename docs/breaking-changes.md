@@ -314,6 +314,25 @@ An alert on `pg_scrape_collector_success == 0` is unaffected, since these
 never were zero. A dashboard counting collectors that succeeded loses these
 from its count on the servers that cannot run them, which is the correction.
 
+### A fourth one, pointing the other way, 2026-12-13
+
+The `aurora_replication` collector runs only on Aurora and reports unsupported
+on everything else. It is enabled by default, so every server that is not
+Aurora, which is nearly all of them, now publishes one more series on every
+scrape:
+
+```
+pg_scrape_collector_unsupported{collector="aurora_replication",reason="distribution"} 1
+```
+
+Nothing stops working. If you built a panel or an alert on
+`pg_scrape_collector_unsupported` after the change above, it now has a
+permanent hit on every standard PostgreSQL server, and the panel wants a
+`collector!="aurora_replication"` filter or a count that expects one.
+
+Turn the collector off with `--no-collector.aurora_replication` if you have no
+Aurora. Nothing else is lost by doing so.
+
 A database with one of these selected is counted in the new
 `pg_collector_databases_unsupported` rather than in
 `pg_collector_databases_scraped`, so the collector engine's coverage counts
