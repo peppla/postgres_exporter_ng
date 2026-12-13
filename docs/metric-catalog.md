@@ -273,6 +273,38 @@ How long sessions have been idle.
 | --- | --- | --- | --- | --- |
 | `pg_process_idle_seconds` | histogram | seconds | 15-19 | Idle time of server processes, bucketed. The only histogram the built-in collectors publish. |
 
+## aurora_replication
+
+The same two measurements as `replication`, on Aurora, where they come from
+somewhere else.
+
+Aurora has no WAL receiver and no replay timestamp, so the `replication`
+collector cannot run there. The cluster reports each reader's lag through
+`aurora_replica_status()` instead. The two collectors are mutually exclusive by
+distribution and publish the same metric names, so a dashboard asks one
+question and gets an answer on either.
+
+| | |
+| --- | --- |
+| Scope | cluster |
+| Labels | none |
+| Cardinality | one or two series per server |
+| Reset | none |
+| Availability | Aurora only. On any other distribution the collector publishes `pg_scrape_collector_unsupported` with `reason="distribution"` and no `pg_scrape_collector_success`, which is the mirror of what `replication` does on Aurora. Enabled by default in this exporter. |
+| Partial failure | the collector fails as a unit |
+
+This collector publishes no metric names of its own. It fills
+`pg_replication_is_replica` and `pg_replication_lag_seconds`, which are listed
+once in the `replication` section below, because a metric belongs in this
+catalogue once however many collectors can produce it.
+
+The measurement is not the same one `replication` makes. There the lag is the
+age of the last replayed transaction, computed by the server about itself.
+Here it is the worst reader lag the cluster reports. They answer the same
+question and they are not interchangeable to within a second. On a server in
+recovery whose lag the cluster does not report, the value is absent rather than
+zero.
+
 ## replication
 
 Whether this server is a standby, and how far behind it is.
@@ -283,13 +315,13 @@ Whether this server is a standby, and how far behind it is.
 | Labels | none |
 | Cardinality | two series per server |
 | Reset | none |
-| Availability | all versions; the lag is meaningful only on a standby and reads zero on a primary. Not available on Aurora, where the collector publishes `pg_scrape_collector_unsupported` with `reason="distribution"` and no `pg_scrape_collector_success`. Enabled by default in this exporter. |
+| Availability | all versions; the lag is meaningful only on a standby and reads zero on a primary. Not available on Aurora, where this collector publishes `pg_scrape_collector_unsupported` with `reason="distribution"` and no `pg_scrape_collector_success`, and the `aurora_replication` collector publishes these two metrics instead. Enabled by default in this exporter. |
 | Partial failure | the collector fails as a unit |
 
 | metric | type | unit | versions | what it measures |
 | --- | --- | --- | --- | --- |
 | `pg_replication_is_replica` | gauge | boolean | 15-19 | 1 on a standby, 0 on a primary, from `pg_is_in_recovery()`. |
-| `pg_replication_lag_seconds` | gauge | seconds | 15-19 | How far behind the primary this standby is, by replay timestamp. Zero on a primary and on an idle standby, which are different situations the value does not distinguish. |
+| `pg_replication_lag_seconds` | gauge | seconds | 15-19 | How far behind the primary this standby is, by replay timestamp. Zero on a primary and on an idle standby, which are different situations the value does not distinguish. On Aurora the same name carries the worst reader lag the cluster reports, measured by the cluster rather than by this server, and is absent rather than zero when the cluster reports nothing. |
 
 ## replication_slot
 

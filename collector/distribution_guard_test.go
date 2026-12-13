@@ -36,6 +36,9 @@ func TestAFailedDistributionReadIsReportedNotSkipped(t *testing.T) {
 	}{
 		{"replication", factory(NewPGReplicationCollector)},
 		{"walreceiver", factory(NewPGStatWalReceiverCollector)},
+		// Its guard runs the other way round, skipping everything that is
+		// not Aurora, and a failed read is still not an answer either way.
+		{"aurora_replication", factory(NewPGAuroraReplicationCollector)},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			db, mock, err := sqlmock.New()
