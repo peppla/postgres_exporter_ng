@@ -197,41 +197,110 @@ func TestWalReceiverBacklogClampsRatherThanGoingNegative(t *testing.T) {
 	}
 }
 
-// TestWalReceiverBacklogIsNullWhenReplayPositionIsNull is the case a clamp on
-// its own gets wrong, and it has to be asked of a server rather than a mock.
+// TestWalReceiverBacklogIsNullWhenEitherPositionIsNull covers the case a
+// clamp on its own gets wrong, and it has to be asked of a server rather than
+// a mock.
 //
 // GREATEST ignores NULL arguments instead of returning NULL, so
-// GREATEST(0, flushed_lsn - NULL) is 0. A receiver row whose replay position
-// is unknown would publish a backlog of zero, which reads as a standby that is
-// fully caught up. That is the false reading this collector exists to avoid,
-// and the guard in front of the clamp is what prevents it.
+// GREATEST(0, flushed_lsn - NULL) is 0 and so is GREATEST(0, NULL - replay).
+// Either way the row publishes a backlog of zero, which reads as a standby
+// that is fully caught up. That is the false reading this collector exists to
+// avoid, and the guard in front of the clamp is what prevents it.
+//
+// Both operands are covered because both go missing in practice. The replay
+// position is NULL during archive recovery. flushed_lsn is NULL for a role
+// without pg_read_all_stats or pg_monitor, since pg_stat_get_wal_receiver
+// reports only pid to such a role and nulls the rest, which is an ordinary
+// monitoring setup rather than a corner case.
 //
 // A mock cannot catch this. Handing the Go scanner a NULL tests what Go does
 // with a NULL the server never sends.
-func TestWalReceiverBacklogIsNullWhenReplayPositionIsNull(t *testing.T) {
+func TestWalReceiverBacklogIsNullWhenEitherPositionIsNull(t *testing.T) {
 	db, err := sql.Open("postgres", os.Getenv("DATA_SOURCE_NAME"))
 	if err != nil {
 		t.Fatalf("opening a connection: %s", err)
 	}
 	defer db.Close()
 
-	var got sql.NullFloat64
-	expr := backlogExpression(t, "'0/2000'::pg_lsn", "NULL::pg_lsn")
-	if err := db.QueryRow("SELECT " + expr).Scan(&got); err != nil {
-		t.Fatalf("evaluating the expression: %s", err)
-	}
-	if got.Valid {
-		t.Errorf("the backlog is %v with an unknown replay position, want NULL", got.Float64)
+	for _, tc := range []struct {
+		name    string
+		flushed string
+		replay  string
+	}{
+		{"the replay position is unknown", "'0/2000'::pg_lsn", "NULL::pg_lsn"},
+		{"the flushed position is unknown", "NULL::pg_lsn", "'0/2000'::pg_lsn"},
+		{"neither position is known", "NULL::pg_lsn", "NULL::pg_lsn"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var got sql.NullFloat64
+			expr := backlogExpression(t, tc.flushed, tc.replay)
+			if err := db.QueryRow("SELECT " + expr).Scan(&got); err != nil {
+				t.Fatalf("evaluating the expression: %s", err)
+			}
+			if got.Valid {
+				t.Errorf("the backlog is %v, want NULL", got.Float64)
+			}
+		})
 	}
 
-	// The clamp alone returns 0 here. If this ever stops being true the guard
-	// is no longer needed, and this test says so rather than leaving a CASE
-	// nobody can explain.
-	var clampAlone sql.NullFloat64
-	if err := db.QueryRow("SELECT GREATEST(0, '0/2000'::pg_lsn - NULL::pg_lsn)::float8").Scan(&clampAlone); err != nil {
-		t.Fatalf("evaluating the clamp alone: %s", err)
+	// The clamp alone returns 0 in both directions. If that ever stops being
+	// true the guard is no longer needed, and this test says so rather than
+	// leaving a CASE nobody can explain.
+	for _, expr := range []string{
+		"GREATEST(0, '0/2000'::pg_lsn - NULL::pg_lsn)::float8",
+		"GREATEST(0, NULL::pg_lsn - '0/2000'::pg_lsn)::float8",
+	} {
+		var clampAlone sql.NullFloat64
+		if err := db.QueryRow("SELECT " + expr).Scan(&clampAlone); err != nil {
+			t.Fatalf("evaluating the clamp alone: %s", err)
+		}
+		if !clampAlone.Valid || clampAlone.Float64 != 0 {
+			t.Errorf("%s returned %v, and this test's reason for existing assumes 0", expr, clampAlone)
+		}
 	}
-	if !clampAlone.Valid || clampAlone.Float64 != 0 {
-		t.Errorf("GREATEST(0, lsn - NULL) returned %v, and this test's reason for existing assumes 0", clampAlone)
+}
+
+// TestWalReceiverHostComesFromSenderHost pins where the upstream_host label
+// gets its value. The collector used to derive it with a regex over conninfo
+// looking for "host=", which answers a different question and often answers it
+// wrong. Measured on PostgreSQL 19 with realistic primary_conninfo strings:
+//
+//	user=rep passfile=/x hostaddr=10.1.2.3 port=5432   regex: empty
+//	user=rep service=standby port=5432                 regex: empty
+//	user=rep host=db1,db2 target_session_attrs=primary regex: "db1,db2"
+//
+// sender_host reports the one host the receiver is connected to in all three.
+// The retired queries-hr.yml labelled the same metrics from the same column,
+// so this is also what makes the replacement faithful.
+//
+// Reverting to the regex leaves every other test in this package green, which
+// is why this one exists.
+func TestWalReceiverHostComesFromSenderHost(t *testing.T) {
+	if strings.Contains(pgStatWalReceiverQuery, "conninfo") {
+		t.Errorf("the shipped query reads conninfo again, so upstream_host is no longer the host the receiver is connected to")
+	}
+	if !strings.Contains(pgStatWalReceiverQuery, "sender_host as upstream_host") {
+		t.Errorf("the shipped query no longer takes upstream_host from sender_host")
+	}
+
+	db, err := sql.Open("postgres", os.Getenv("DATA_SOURCE_NAME"))
+	if err != nil {
+		t.Fatalf("opening a connection: %s", err)
+	}
+	defer db.Close()
+
+	var name string
+	switch err := db.QueryRow(`
+		SELECT column_name
+		FROM information_schema.columns
+		WHERE table_schema = 'pg_catalog'
+		  AND table_name = 'pg_stat_wal_receiver'
+		  AND column_name = 'sender_host'`).Scan(&name); {
+	case err == sql.ErrNoRows:
+		t.Fatal("pg_stat_wal_receiver has no sender_host column on this server, and the collector asks for it unconditionally")
+	case err != nil:
+		t.Fatalf("reading information_schema: %s", err)
+	case name != "sender_host":
+		t.Fatalf("information_schema returned %q", name)
 	}
 }
