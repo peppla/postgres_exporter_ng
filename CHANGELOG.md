@@ -9,8 +9,12 @@
   file published only the lag. The two collectors are mutually exclusive by
   distribution and use the same metric names, so a dashboard asks one question
   on either. The measurement underneath differs and `docs/metric-catalog.md`
-  says how, including that on a multi-reader cluster the lag is the worst in
-  the cluster rather than the reading instance's own.
+  says how. The lag is the connected instance's own, selected by joining
+  `aurora_db_instance_identifier()` against `server_id`. `queries-mr.yaml`
+  took the maximum across the cluster, which published the worst lag anywhere
+  on every reader. On a single-reader cluster the two agree. On a larger one
+  anybody alerting on Aurora reader lag was being told about a different
+  instance, and will now see each reader report itself.
 * [CHANGE] Because `aurora_replication` is enabled by default and reports
   unsupported off Aurora, every non-Aurora server now publishes
   `pg_scrape_collector_unsupported{collector="aurora_replication",reason="distribution"}`

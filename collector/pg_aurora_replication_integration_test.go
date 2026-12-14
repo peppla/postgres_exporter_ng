@@ -39,10 +39,11 @@ import (
 // Three limits, stated because an earlier version of this comment overstated
 // all three.
 //
-// Only the measurement function is defined here. Detection reads
-// to_regproc('aurora_version'), which this helper does not create and no
-// integration test exercises. Detection is covered by sqlmock only, and no
-// test runs Update against a server.
+// Two of the three functions are defined here, aurora_replica_status() for
+// the rows and aurora_db_instance_identifier() for which row is this
+// instance's. Detection reads to_regproc('aurora_version'), which this helper
+// does not create and no integration test exercises. Detection is covered by
+// sqlmock only, and no test runs Update against a server.
 //
 // The column names are chosen here to match the SQL, so this catches a rename
 // on one side only. It cannot catch the shipped SQL naming a column Aurora
@@ -52,7 +53,7 @@ import (
 // the cloud. Aurora's columns and semantics come from AWS documentation and
 // from the query file this replaces, which shipped against real Aurora for
 // years.
-func withAuroraStandIn(t *testing.T, lagRows string, fn func(db *sql.DB)) {
+func withAuroraStandIn(t *testing.T, connectedTo, lagRows string, fn func(db *sql.DB)) {
 	t.Helper()
 
 	db, err := sql.Open("postgres", os.Getenv("DATA_SOURCE_NAME"))
@@ -69,12 +70,14 @@ func withAuroraStandIn(t *testing.T, lagRows string, fn func(db *sql.DB)) {
 	// Refuse to run rather than drop a function this test did not create. The
 	// fixture is usually a throwaway container, and sometimes it is a server
 	// somebody is using. This used to drop it unconditionally.
-	var planted bool
-	if err := db.QueryRow(`SELECT to_regproc('public.aurora_replica_status') IS NOT NULL`).Scan(&planted); err != nil {
-		t.Fatalf("looking for an existing stand-in: %s", err)
-	}
-	if planted {
-		t.Fatalf("public.aurora_replica_status() already exists on this server. This test creates and drops that function, and it will not remove one it did not create. Drop it by hand if it is left over from an interrupted run")
+	for _, name := range []string{"public.aurora_replica_status", "public.aurora_db_instance_identifier"} {
+		var planted bool
+		if err := db.QueryRow(`SELECT to_regproc($1) IS NOT NULL`, name).Scan(&planted); err != nil {
+			t.Fatalf("looking for an existing stand-in: %s", err)
+		}
+		if planted {
+			t.Fatalf("%s() already exists on this server. This test creates and drops that function, and it will not remove one it did not create. Drop it by hand if it is left over from an interrupted run", name)
+		}
 	}
 	create := `CREATE FUNCTION public.aurora_replica_status()
 		   RETURNS TABLE(server_id text, replica_lag_in_msec double precision)
@@ -82,11 +85,21 @@ func withAuroraStandIn(t *testing.T, lagRows string, fn func(db *sql.DB)) {
 	if _, err := db.Exec(create); err != nil {
 		t.Fatalf("setting up the stand-in: %s\n%s", err, create)
 	}
+	identity := `CREATE FUNCTION public.aurora_db_instance_identifier()
+		     RETURNS text LANGUAGE sql AS $$ SELECT ` + connectedTo + `::text $$`
+	if _, err := db.Exec(identity); err != nil {
+		t.Fatalf("setting up the identity stand-in: %s\n%s", err, identity)
+	}
 	// Registered after the close above, so it runs before it. This drops only
 	// the function the lines above created.
 	defer func() {
-		if _, err := db.Exec(`DROP FUNCTION IF EXISTS public.aurora_replica_status()`); err != nil {
-			t.Errorf("removing the stand-in: %s", err)
+		for _, drop := range []string{
+			`DROP FUNCTION IF EXISTS public.aurora_replica_status()`,
+			`DROP FUNCTION IF EXISTS public.aurora_db_instance_identifier()`,
+		} {
+			if _, err := db.Exec(drop); err != nil {
+				t.Errorf("removing the stand-in: %s", err)
+			}
 		}
 	}()
 
@@ -95,7 +108,7 @@ func withAuroraStandIn(t *testing.T, lagRows string, fn func(db *sql.DB)) {
 
 // TestAuroraReplicationQueryRunsOnAServer pins the query text itself.
 func TestAuroraReplicationQueryRunsOnAServer(t *testing.T) {
-	withAuroraStandIn(t, `SELECT 'reader-1'::text, 1500.0::double precision`, func(db *sql.DB) {
+	withAuroraStandIn(t, `'reader-1'`, `SELECT 'reader-1'::text, 1500.0::double precision`, func(db *sql.DB) {
 		var lag sql.NullFloat64
 		var isReplica int64
 		if err := db.QueryRow(pgAuroraReplicationQuery).Scan(&lag, &isReplica); err != nil {
@@ -129,6 +142,9 @@ func recoveryArm(t *testing.T) string {
 	if !strings.Contains(arm, "aurora_replica_status") {
 		t.Fatalf("the extracted expression does not read the cluster status: %q", arm)
 	}
+	if !strings.Contains(arm, "aurora_db_instance_identifier") {
+		t.Fatalf("the extracted expression does not pick out this instance's row, so it is reporting something about the cluster: %q", arm)
+	}
 	return arm
 }
 
@@ -139,22 +155,34 @@ func recoveryArm(t *testing.T) string {
 // takes the writer branch. The arm that matters is the subquery, and it can be
 // evaluated directly.
 func TestAuroraReplicationLagConvertsMillisecondsToSeconds(t *testing.T) {
+	const cluster = `SELECT * FROM (VALUES ('r1', 250.0), ('r2', 4000.0), ('r3', 75.0)) v(server_id, replica_lag_in_msec)`
+
 	for _, tc := range []struct {
 		name string
+		me   string
 		rows string
 		want sql.NullFloat64
 	}{
-		{"one reader", `SELECT 'r1'::text, 1500.0::double precision`,
+		{"one reader", `'r1'`, `SELECT 'r1'::text, 1500.0::double precision`,
 			sql.NullFloat64{Float64: 1.5, Valid: true}},
-		{"the worst of several", `SELECT * FROM (VALUES ('r1', 250.0), ('r2', 4000.0), ('r3', 75.0)) v(server_id, replica_lag_in_msec)`,
+		// The three cases that matter. Each reader reports its own lag, and
+		// the worst in the cluster, 4 seconds, reaches only the reader it
+		// belongs to. Taking MAX here would publish 4 on all three.
+		{"a quiet reader beside a bad one", `'r1'`, cluster,
+			sql.NullFloat64{Float64: 0.25, Valid: true}},
+		{"the worst reader reports its own", `'r2'`, cluster,
 			sql.NullFloat64{Float64: 4, Valid: true}},
-		{"no readers at all", `SELECT NULL::text, NULL::double precision WHERE false`,
+		{"the quietest reader", `'r3'`, cluster,
+			sql.NullFloat64{Float64: 0.075, Valid: true}},
+		{"this instance is not in the status table", `'r9'`, cluster,
 			sql.NullFloat64{Valid: false}},
-		{"a reader whose lag is unknown", `SELECT 'r1'::text, NULL::double precision`,
+		{"no readers at all", `'r1'`, `SELECT NULL::text, NULL::double precision WHERE false`,
+			sql.NullFloat64{Valid: false}},
+		{"a reader whose lag is unknown", `'r1'`, `SELECT 'r1'::text, NULL::double precision`,
 			sql.NullFloat64{Valid: false}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			withAuroraStandIn(t, tc.rows, func(db *sql.DB) {
+			withAuroraStandIn(t, tc.me, tc.rows, func(db *sql.DB) {
 				var got sql.NullFloat64
 				err := db.QueryRow("SELECT " + recoveryArm(t)).Scan(&got)
 				if err != nil {

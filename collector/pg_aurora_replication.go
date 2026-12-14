@@ -68,43 +68,36 @@ var (
 	// MAX runs only on a reader. The writer takes the zero arm, because a
 	// server that is not in recovery is not behind anything.
 	//
-	// What the MAX is taken over is now settled, and it is wider than the
-	// metric name suggests. AWS documents aurora_replica_status() as
-	// reporting "metrics for all DB instances in your Aurora DB cluster", and
-	// its example output is one row per instance: a writer and two readers.
-	// So every reader in a cluster publishes the same number here, the worst
-	// lag anywhere, rather than its own. An alert on this metric fires on
-	// healthy readers and names the wrong instance. On a cluster with one
-	// reader the MAX is that reader's own lag, so the common small case is
-	// right.
+	// The lag is this instance's own, not the cluster's worst.
 	//
-	// The writer's row carries a NULL lag in the documented example, and SQL
-	// MAX ignores NULLs, so the writer does not pull this to NULL. The writer
-	// never reaches this arm anyway.
+	// aurora_replica_status() reports every instance in the cluster. AWS
+	// documents it as "metrics for all DB instances in your Aurora DB
+	// cluster" and its example output is one row per instance, a writer and
+	// two readers. Taking MAX over that publishes the worst lag anywhere on
+	// every reader, so an alert fires on healthy readers and names the wrong
+	// instance. On a one-reader cluster the two agree, which is why the
+	// inherited expression looked right for years.
 	//
-	// Corrected 2026-12-14. This comment used to say that narrowing the MAX to
-	// this instance would mean guessing at an Aurora function that could not
-	// be confirmed to exist. That was wrong.
-	// aurora_db_instance_identifier() is documented, it is available from
-	// Aurora PostgreSQL 10.21, 11.16, 12.11 and 13.7 onwards, which covers
-	// every version this exporter supports, and AWS's own example joins it
-	// against aurora_replica_status() on server_id to pick out the connected
-	// instance's row:
+	// aurora_db_instance_identifier() names the instance this session is
+	// connected to. AWS's own example joins it against server_id for exactly
+	// this purpose. It is available from Aurora PostgreSQL 10.21, 11.16,
+	// 12.11 and 13.7 onwards, which covers every version this exporter
+	// supports, so it is not guarded: a cluster old enough to lack it fails
+	// the collector loudly rather than quietly reporting a different number.
 	//
-	//	SELECT * FROM aurora_replica_status() rt, aurora_db_instance_identifier() di
-	//	WHERE rt.server_id = di;
+	// Changed 2026-12-14. queries-mr.yaml took the MAX, and this collector
+	// copied it. Two reviews and the AWS documentation agreed the connected
+	// instance is the right row, and the exporter target is one instance, so
+	// a metric published against that target should describe it.
 	//
-	// The reason for keeping the cluster-wide MAX is not that the narrowing
-	// cannot be written. It is that this is the behaviour of the query file it
-	// replaces, which ran against real Aurora for years, that nothing here can
-	// test Aurora, and that narrowing changes what the metric means on every
-	// Aurora reader, which is a decision about the product rather than a fix.
+	// A scalar subquery that matches no row is NULL, so an instance missing
+	// from the status table leaves the lag absent rather than zero, which is
+	// the same answer a NULL lag on a matched row gives.
 	//
-	// One more thing the metric name does not say: AWS defines
-	// replica_lag_in_msec as the time the page cache of a reader is behind
-	// that of the writer, not the age of the last replayed transaction. It is
-	// close enough to answer the same operational question and it is not the
-	// same measurement. docs/metric-catalog.md carries all of this.
+	// What the number measures is still AWS's definition rather than
+	// PostgreSQL's: replica_lag_in_msec is how far the reader's page cache
+	// trails the writer's, not the age of the last replayed transaction.
+	// docs/metric-catalog.md carries that.
 	//
 	// The retired query file wrapped this in COALESCE(..., 0), which reported
 	// a reader as fully caught up whenever the cluster had nothing to say. No
@@ -114,7 +107,11 @@ var (
 	pgAuroraReplicationQuery = `SELECT
 	CASE
 		WHEN NOT pg_is_in_recovery() THEN 0
-		ELSE (SELECT MAX(replica_lag_in_msec) / 1000.0 FROM aurora_replica_status())
+		ELSE (
+			SELECT replica_lag_in_msec / 1000.0
+			FROM aurora_replica_status()
+			WHERE server_id = aurora_db_instance_identifier()
+		)
 	END AS lag,
 	CASE
 		WHEN pg_is_in_recovery() THEN 1

@@ -405,6 +405,16 @@ from `pg_replication.go` and describes the ordinary PostgreSQL meaning, so on
 Aurora the text a dashboard shows is narrower than what the number is.
 `docs/metric-catalog.md` has the full reading.
 
+The lag also changes meaning on a cluster with more than one reader.
+`queries-mr.yaml` took `MAX(replica_lag_in_msec)` across
+`aurora_replica_status()`, which reports every instance, so each reader
+published the worst lag anywhere in the cluster. The collector joins
+`aurora_db_instance_identifier()` against `server_id` and publishes the
+connected instance's own lag. On a cluster with one reader the two agree. On a
+larger one, a reader that used to read 4 seconds because a different reader
+was behind now reads its own figure, so an alert that fired on every reader at
+once fires on one, and a panel showing per-reader lag falls.
+
 Turn the collector off with `--no-collector.aurora_replication` if you have no
 Aurora. Nothing else is lost by doing so.
 

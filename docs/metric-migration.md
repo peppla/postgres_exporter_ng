@@ -128,9 +128,11 @@ is the mirror of what the `replication` collector does. Both publish
 
 Two things are not the same. The file wrapped the lag in `COALESCE(..., 0)`,
 publishing a reader with no reported lag as fully caught up. The collector
-leaves it absent. And the maximum on a reader is taken over the whole cluster,
-so every reader publishes the worst lag anywhere rather than its own, which
-`docs/metric-catalog.md` states in full.
+leaves it absent. And the file took the maximum across every instance in the
+cluster, so each reader published the worst lag anywhere. The collector joins
+`aurora_db_instance_identifier()` against `server_id` and publishes the
+connected instance's own lag. The two agree on a cluster with one reader and
+differ on a larger one. `docs/metric-catalog.md` states it in full.
 
 Still not measured against Aurora. Both the file's behaviour and the
 collector's are read from the SQL. The collector's query text is exercised

@@ -307,39 +307,46 @@ measurement, so they are not interchangeable to within a second. On a server
 in recovery whose lag the cluster does not report, the value is absent rather
 than zero.
 
-Updated 2026-12-14, and the paragraph this replaces was wrong twice.
+Updated 2026-12-14, twice in one day, and the paragraph before this one was
+wrong in both directions.
 
-What the figure covers is settled. AWS documents `aurora_replica_status()` as
-reporting metrics for all instances in the cluster, and its example output is
-one row per instance, a writer and two readers. So every reader in a cluster
-publishes the same number here, the worst lag anywhere, rather than its own.
-An alert on it fires for healthy readers and names the wrong instance. On a
-cluster with a single reader the figure is that reader's own lag, which is the
-common small case. The writer's row carries a NULL lag in the documented
-example and SQL `MAX` ignores NULLs, so the writer does not pull the figure to
-nothing.
+The lag published here is this instance's own. `aurora_replica_status()`
+reports every instance in the cluster, so the maximum over it is the worst lag
+anywhere, which on a multi-reader cluster lands on healthy readers and names
+the wrong one. `aurora_db_instance_identifier()` names the instance the
+session is connected to, and the query joins on it to take that instance's
+row. AWS's own example does the same join.
 
-Narrowing it is possible, which this catalogue previously denied. It said that
-narrowing would mean guessing at a function that could not be confirmed to
-exist. `aurora_db_instance_identifier()` is documented, it is available from
-Aurora PostgreSQL 10.21, 11.16, 12.11 and 13.7 onwards, which covers every
-version this exporter supports, and AWS's own example joins it against
-`aurora_replica_status()` on `server_id` to select the connected instance's
-row.
+The earlier text said narrowing would mean guessing at a function that could
+not be confirmed to exist. It is documented, and it is available from Aurora
+PostgreSQL 10.21, 11.16, 12.11 and 13.7 onwards, which covers every version
+this exporter supports. The text before that said the figure was the cluster
+maximum and left it at that. Neither is true now.
 
-The cluster-wide figure is kept for three reasons that are not that one. It is
-what `queries-mr.yaml` computed against real Aurora for years. Nothing in this
-project can test Aurora, so a narrowed query would ship unexercised. And
-narrowing changes what the metric means on every Aurora reader, which is a
-product decision rather than a correction. Until it is taken, read this metric
-on an Aurora reader as a cluster-level figure rather than an instance-level
-one.
+This is a change from `queries-mr.yaml`, which took the maximum. On a cluster
+with one reader the two agree, which is why the inherited expression looked
+right. On a cluster with several they do not, and `docs/breaking-changes.md`
+records it.
+
+An instance that does not appear in the status table leaves the lag absent
+rather than zero, which is the same answer a reported row with a NULL lag
+gives. The writer never reaches this arm: it takes the zero branch, and that
+zero is a measurement.
+
+The number is still AWS's definition rather than PostgreSQL's.
+`replica_lag_in_msec` is how far the reader's page cache trails the writer's,
+not the age of the last replayed transaction. The two answer the same
+operational question and they are not the same measurement.
 
 The HELP text on both metrics comes from the `replication` collector and
-describes the ordinary PostgreSQL meaning. On Aurora the text a dashboard
+describes the ordinary PostgreSQL meaning, so on Aurora the text a dashboard
 shows is narrower than what the number is. That is the price of the two
 collectors sharing one descriptor, which is what keeps this catalogue's drift
 checks covering both.
+
+None of this has been run against a real Aurora cluster. The SQL is exercised
+against a stand-in on a stock server, which pins the text and establishes
+nothing about Aurora.
 
 A role that can see `aurora_version` but cannot execute
 `aurora_replica_status()` makes this collector fail rather than report
