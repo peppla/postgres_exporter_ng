@@ -65,8 +65,8 @@ func NewPGAuroraReplicationCollector(collectorConfig) (Collector, error) {
 // writing a help string that said the opposite of the truth, passed every
 // test. One name, one descriptor, and those checks work again.
 var (
-	// MAX runs only on a reader. The writer takes the zero arm, because a
-	// server that is not in recovery is not behind anything.
+	// The status lookup runs only on a reader. The writer takes the zero arm,
+	// because a server that is not in recovery is not behind anything.
 	//
 	// The lag is this instance's own, not the cluster's worst.
 	//

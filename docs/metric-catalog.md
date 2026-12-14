@@ -372,7 +372,7 @@ Whether this server is a standby, and how far behind it is.
 | metric | type | unit | versions | what it measures |
 | --- | --- | --- | --- | --- |
 | `pg_replication_is_replica` | gauge | boolean | 15-19 | 1 on a standby, 0 on a primary, from `pg_is_in_recovery()`. |
-| `pg_replication_lag_seconds` | gauge | seconds | 15-19 | How far behind the primary this standby is, by replay timestamp. Zero on a primary and on an idle standby, which are different situations the value does not distinguish. On Aurora the same name carries the worst reader lag the cluster reports, measured by the cluster rather than by this server, and is absent rather than zero when the cluster reports nothing. |
+| `pg_replication_lag_seconds` | gauge | seconds | 15-19 | How far behind the primary this standby is, by replay timestamp. Zero on a primary and on an idle standby, which are different situations the value does not distinguish. On Aurora the same name carries this instance's own lag as `aurora_replica_status()` reports it, selected by joining `aurora_db_instance_identifier()` against `server_id`, measured by the cluster rather than by this server, and absent rather than zero when the cluster reports nothing for this instance. The Aurora figure is page-cache lag rather than replay age, which the `aurora_replication` section sets out. |
 
 ## replication_slot
 

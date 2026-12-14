@@ -78,9 +78,10 @@ const (
 	auroraIsReplicaMetric = "pg_replication_is_replica"
 )
 
-// TestAuroraReplicationPublishesTheClusterLag is the ordinary case: a reader
-// with a lag the cluster reports.
-func TestAuroraReplicationPublishesTheClusterLag(t *testing.T) {
+// TestAuroraReplicationPublishesTheReaderLag is the ordinary case: a reader
+// with a lag the cluster reports for it. The name said cluster lag until the
+// query stopped taking a maximum across the cluster.
+func TestAuroraReplicationPublishesTheReaderLag(t *testing.T) {
 	got := auroraReplicationRow(t, "reader", 1.25, 1)
 
 	if len(got) != 2 {
