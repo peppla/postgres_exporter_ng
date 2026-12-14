@@ -121,9 +121,10 @@ seconds" will stop firing on idle standbys that were never behind.
 The file also carries an Aurora-specific query, selected by distribution.
 
 That was the blocker on retiring this file, and it is answered. The
-`aurora_replication` collector reads `aurora_replica_status()` the way the
-file did, runs only on Aurora, and reports unsupported everywhere else, which
-is the mirror of what the `replication` collector does. Both publish
+`aurora_replication` collector reads `aurora_replica_status()`, as the file
+did, runs only on Aurora, and reports unsupported everywhere else, which is
+the mirror of what the `replication` collector does. It does not read it the
+same way, and the two differences are below. Both publish
 `pg_replication_lag_seconds`, so a dashboard asks one question either way.
 
 Two things are not the same. The file wrapped the lag in `COALESCE(..., 0)`,

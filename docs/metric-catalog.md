@@ -300,15 +300,17 @@ catalogue once however many collectors can produce it.
 
 The measurement is not the same one `replication` makes. There the lag is the
 age of the last replayed transaction, computed by the server about itself.
-Here it is the largest lag `aurora_replica_status()` reports, and AWS defines
-that as the time the page cache of a reader is behind the page cache of the
-writer. The two answer the same operational question and they are not the same
-measurement, so they are not interchangeable to within a second. On a server
-in recovery whose lag the cluster does not report, the value is absent rather
-than zero.
+Here it is this instance's own row from `aurora_replica_status()`, and AWS
+defines that figure as the time the page cache of a reader is behind the page
+cache of the writer. The two answer the same operational question and they are
+not the same measurement, so they are not interchangeable to within a second.
+On a server in recovery whose lag the cluster does not report, the value is
+absent rather than zero.
 
-Updated 2026-12-14, twice in one day, and the paragraph before this one was
-wrong in both directions.
+Updated 2026-12-14, three times in one day. The sentence above said the figure
+was the largest lag the cluster reported, which was true until the query
+started selecting this instance's row and was then left behind twice while the
+paragraphs around it were corrected.
 
 The lag published here is this instance's own. `aurora_replica_status()`
 reports every instance in the cluster, so the maximum over it is the worst lag
