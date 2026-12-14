@@ -29,15 +29,29 @@ import (
 // The Aurora collector's SQL, run on a real server.
 //
 // There is no Aurora in CI and there is not going to be one. What CI does have
-// is PostgreSQL, and the two things the collector depends on are both
-// ordinary functions: to_regproc('aurora_version') for detection, and
-// aurora_replica_status() for the measurement. Defining them makes a stock
-// server exercise the real query text, which catches a syntax error, a wrong
-// column name, or an expression that does not do what it reads like.
+// is PostgreSQL, and the measurement the collector reads is an ordinary
+// function call, aurora_replica_status(). Defining one with that name makes a
+// stock server run the real query text, which catches a syntax error or an
+// expression that does not do what it reads like. Without it the query fails
+// with "function aurora_replica_status() does not exist", so the stand-in is
+// load bearing rather than decorative.
 //
-// What this does NOT establish is that Aurora behaves as assumed. It pins the
-// SQL, not the cloud. Aurora's own columns and semantics are taken from the
-// query file this replaces, which shipped against real Aurora for years.
+// Three limits, stated because an earlier version of this comment overstated
+// all three.
+//
+// Only the measurement function is defined here. Detection reads
+// to_regproc('aurora_version'), which this helper does not create and no
+// integration test exercises. Detection is covered by sqlmock only, and no
+// test runs Update against a server.
+//
+// The column names are chosen here to match the SQL, so this catches a rename
+// on one side only. It cannot catch the shipped SQL naming a column Aurora
+// does not have, which is the failure that would actually matter.
+//
+// None of it establishes that Aurora behaves as assumed. It pins the SQL, not
+// the cloud. Aurora's columns and semantics come from AWS documentation and
+// from the query file this replaces, which shipped against real Aurora for
+// years.
 func withAuroraStandIn(t *testing.T, lagRows string, fn func(db *sql.DB)) {
 	t.Helper()
 
@@ -51,9 +65,16 @@ func withAuroraStandIn(t *testing.T, lagRows string, fn func(db *sql.DB)) {
 	// database/sql hands out pooled connections, so a SET on one connection
 	// says nothing about the one the next query runs on. An earlier version of
 	// this helper did that and was relying on luck.
-	drop := `DROP FUNCTION IF EXISTS public.aurora_replica_status()`
-	if _, err := db.Exec(drop); err != nil {
-		t.Fatalf("clearing an earlier stand-in: %s", err)
+	//
+	// Refuse to run rather than drop a function this test did not create. The
+	// fixture is usually a throwaway container, and sometimes it is a server
+	// somebody is using. This used to drop it unconditionally.
+	var planted bool
+	if err := db.QueryRow(`SELECT to_regproc('public.aurora_replica_status') IS NOT NULL`).Scan(&planted); err != nil {
+		t.Fatalf("looking for an existing stand-in: %s", err)
+	}
+	if planted {
+		t.Fatalf("public.aurora_replica_status() already exists on this server. This test creates and drops that function, and it will not remove one it did not create. Drop it by hand if it is left over from an interrupted run")
 	}
 	create := `CREATE FUNCTION public.aurora_replica_status()
 		   RETURNS TABLE(server_id text, replica_lag_in_msec double precision)
@@ -61,9 +82,10 @@ func withAuroraStandIn(t *testing.T, lagRows string, fn func(db *sql.DB)) {
 	if _, err := db.Exec(create); err != nil {
 		t.Fatalf("setting up the stand-in: %s\n%s", err, create)
 	}
-	// Registered after the close above, so it runs before it.
+	// Registered after the close above, so it runs before it. This drops only
+	// the function the lines above created.
 	defer func() {
-		if _, err := db.Exec(drop); err != nil {
+		if _, err := db.Exec(`DROP FUNCTION IF EXISTS public.aurora_replica_status()`); err != nil {
 			t.Errorf("removing the stand-in: %s", err)
 		}
 	}()

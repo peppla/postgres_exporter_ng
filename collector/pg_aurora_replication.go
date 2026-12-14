@@ -68,21 +68,43 @@ var (
 	// MAX runs only on a reader. The writer takes the zero arm, because a
 	// server that is not in recovery is not behind anything.
 	//
-	// What MAX is taken over is not settled. aurora_replica_status() reports
-	// the cluster, so if a reader sees a row per instance then every reader in
-	// a cluster publishes the same number, the worst lag anywhere, rather than
-	// its own. An alert on this metric would then fire on healthy readers and
-	// name the wrong instance.
+	// What the MAX is taken over is now settled, and it is wider than the
+	// metric name suggests. AWS documents aurora_replica_status() as
+	// reporting "metrics for all DB instances in your Aurora DB cluster", and
+	// its example output is one row per instance: a writer and two readers.
+	// So every reader in a cluster publishes the same number here, the worst
+	// lag anywhere, rather than its own. An alert on this metric fires on
+	// healthy readers and names the wrong instance. On a cluster with one
+	// reader the MAX is that reader's own lag, so the common small case is
+	// right.
 	//
-	// This is the behaviour of the query file it replaces, which ran against
-	// real Aurora for years, and it is kept rather than changed because
-	// nothing here can test Aurora. Narrowing it to this instance would mean
-	// guessing at an Aurora function this project cannot verify exists, and a
-	// guess that is wrong is worse than a known inherited behaviour.
+	// The writer's row carries a NULL lag in the documented example, and SQL
+	// MAX ignores NULLs, so the writer does not pull this to NULL. The writer
+	// never reaches this arm anyway.
 	//
-	// docs/metric-catalog.md states the uncertainty rather than hiding it.
-	// Resolving it needs one reading of aurora_replica_status() from a reader
-	// in a real cluster.
+	// Corrected 2026-12-14. This comment used to say that narrowing the MAX to
+	// this instance would mean guessing at an Aurora function that could not
+	// be confirmed to exist. That was wrong.
+	// aurora_db_instance_identifier() is documented, it is available from
+	// Aurora PostgreSQL 10.21, 11.16, 12.11 and 13.7 onwards, which covers
+	// every version this exporter supports, and AWS's own example joins it
+	// against aurora_replica_status() on server_id to pick out the connected
+	// instance's row:
+	//
+	//	SELECT * FROM aurora_replica_status() rt, aurora_db_instance_identifier() di
+	//	WHERE rt.server_id = di;
+	//
+	// The reason for keeping the cluster-wide MAX is not that the narrowing
+	// cannot be written. It is that this is the behaviour of the query file it
+	// replaces, which ran against real Aurora for years, that nothing here can
+	// test Aurora, and that narrowing changes what the metric means on every
+	// Aurora reader, which is a decision about the product rather than a fix.
+	//
+	// One more thing the metric name does not say: AWS defines
+	// replica_lag_in_msec as the time the page cache of a reader is behind
+	// that of the writer, not the age of the last replayed transaction. It is
+	// close enough to answer the same operational question and it is not the
+	// same measurement. docs/metric-catalog.md carries all of this.
 	//
 	// The retired query file wrapped this in COALESCE(..., 0), which reported
 	// a reader as fully caught up whenever the cluster had nothing to say. No

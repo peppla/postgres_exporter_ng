@@ -2,12 +2,15 @@
 
 * [FEATURE] An `aurora_replication` collector publishes
   `pg_replication_lag_seconds` and `pg_replication_is_replica` on Amazon
-  Aurora, from `aurora_replica_status()`. The `replication` collector cannot
-  run there, so an Aurora server published no replication lag at all once the
-  shipped query files went. The two collectors are mutually exclusive by
+  Aurora. The lag comes from `aurora_replica_status()` and the replica flag
+  from `pg_is_in_recovery()`. The `replication` collector cannot run there, so
+  an Aurora server published no replication lag at all once the shipped query
+  files went. `pg_replication_is_replica` is new on Aurora, where the query
+  file published only the lag. The two collectors are mutually exclusive by
   distribution and use the same metric names, so a dashboard asks one question
   on either. The measurement underneath differs and `docs/metric-catalog.md`
-  says how, including one thing about it that is not settled.
+  says how, including that on a multi-reader cluster the lag is the worst in
+  the cluster rather than the reading instance's own.
 * [CHANGE] Because `aurora_replication` is enabled by default and reports
   unsupported off Aurora, every non-Aurora server now publishes
   `pg_scrape_collector_unsupported{collector="aurora_replication",reason="distribution"}`

@@ -19,6 +19,7 @@ package collector
 
 import (
 	"context"
+	"sort"
 	"testing"
 
 	"github.com/DATA-DOG/go-sqlmock"
@@ -27,8 +28,15 @@ import (
 )
 
 // auroraReplicationRow runs the collector against one row, on a server that
-// says it is Aurora.
-func auroraReplicationRow(t *testing.T, name string, lag interface{}, isReplica int64) []MetricResult {
+// says it is Aurora, and returns what it published keyed by metric name.
+//
+// By name, not by position. These assertions used to index the slice, so
+// nothing checked which descriptor carried which value. Publishing the lag
+// under pg_replication_is_replica and the replica flag under
+// pg_replication_lag_seconds left the whole suite green, and so did emitting
+// the lag descriptor twice so that pg_replication_is_replica was never
+// published at all.
+func auroraReplicationRow(t *testing.T, name string, lag interface{}, isReplica int64) map[string]MetricResult {
 	t.Helper()
 
 	db, mock, err := sqlmock.New()
@@ -50,15 +58,25 @@ func auroraReplicationRow(t *testing.T, name string, lag interface{}, isReplica 
 	}
 	close(ch)
 
-	var got []MetricResult
+	got := map[string]MetricResult{}
 	for m := range ch {
-		got = append(got, readMetric(m))
+		name := descName(m)
+		if _, repeated := got[name]; repeated {
+			t.Errorf("%s was published twice in one scrape", name)
+		}
+		got[name] = readMetric(m)
 	}
 	if err := mock.ExpectationsWereMet(); err != nil {
 		t.Errorf("unfulfilled expectations: %s", err)
 	}
 	return got
 }
+
+// The two names this collector publishes, both declared in pg_replication.go.
+const (
+	auroraLagMetric       = "pg_replication_lag_seconds"
+	auroraIsReplicaMetric = "pg_replication_is_replica"
+)
 
 // TestAuroraReplicationPublishesTheClusterLag is the ordinary case: a reader
 // with a lag the cluster reports.
@@ -68,11 +86,19 @@ func TestAuroraReplicationPublishesTheClusterLag(t *testing.T) {
 	if len(got) != 2 {
 		t.Fatalf("published %d metrics, want 2: %v", len(got), got)
 	}
-	if got[0].value != 1.25 || got[0].metricType != dto.MetricType_GAUGE {
-		t.Errorf("the lag is %v as a %v, want 1.25 as a gauge", got[0].value, got[0].metricType)
+	lag, ok := got[auroraLagMetric]
+	if !ok {
+		t.Fatalf("%s was not published. got %v", auroraLagMetric, got)
 	}
-	if got[1].value != 1 {
-		t.Errorf("is_replica is %v, want 1", got[1].value)
+	if lag.value != 1.25 || lag.metricType != dto.MetricType_GAUGE {
+		t.Errorf("%s is %v as a %v, want 1.25 as a gauge", auroraLagMetric, lag.value, lag.metricType)
+	}
+	isReplica, ok := got[auroraIsReplicaMetric]
+	if !ok {
+		t.Fatalf("%s was not published. got %v", auroraIsReplicaMetric, got)
+	}
+	if isReplica.value != 1 || isReplica.metricType != dto.MetricType_GAUGE {
+		t.Errorf("%s is %v as a %v, want 1 as a gauge", auroraIsReplicaMetric, isReplica.value, isReplica.metricType)
 	}
 }
 
@@ -85,12 +111,16 @@ func TestAuroraReplicationPublishesTheClusterLag(t *testing.T) {
 func TestAuroraReplicationLagIsAbsentRatherThanZero(t *testing.T) {
 	got := auroraReplicationRow(t, "unknown-lag", nil, 1)
 
-	if len(got) != 1 {
-		t.Fatalf("published %d metrics, want 1: a lag the cluster does not report must be left out, not published as zero. got %v", len(got), got)
+	if _, ok := got[auroraLagMetric]; ok {
+		t.Errorf("%s was published as %v. A lag the cluster does not report must be left out, not published as zero", auroraLagMetric, got[auroraLagMetric].value)
 	}
-	// What survives is is_replica, which the server answered.
-	if got[0].value != 1 {
-		t.Errorf("the surviving metric is %v, want is_replica at 1", got[0])
+	// is_replica still goes out, because the server answered that part.
+	isReplica, ok := got[auroraIsReplicaMetric]
+	if !ok {
+		t.Fatalf("%s was not published either, so an unknown lag took the whole row with it. got %v", auroraIsReplicaMetric, got)
+	}
+	if isReplica.value != 1 {
+		t.Errorf("%s is %v, want 1", auroraIsReplicaMetric, isReplica.value)
 	}
 }
 
@@ -99,14 +129,19 @@ func TestAuroraReplicationLagIsAbsentRatherThanZero(t *testing.T) {
 func TestAuroraReplicationWriterReportsRealZero(t *testing.T) {
 	got := auroraReplicationRow(t, "writer", 0.0, 0)
 
-	if len(got) != 2 {
-		t.Fatalf("published %d metrics, want 2: the writer's zero is a measurement and belongs in the output. got %v", len(got), got)
+	lag, ok := got[auroraLagMetric]
+	if !ok {
+		t.Fatalf("%s was not published. The writer's zero is a measurement and belongs in the output. got %v", auroraLagMetric, got)
 	}
-	if got[0].value != 0 {
-		t.Errorf("the writer's lag is %v, want 0", got[0].value)
+	if lag.value != 0 {
+		t.Errorf("%s is %v on the writer, want 0", auroraLagMetric, lag.value)
 	}
-	if got[1].value != 0 {
-		t.Errorf("is_replica is %v, want 0 on the writer", got[1].value)
+	isReplica, ok := got[auroraIsReplicaMetric]
+	if !ok {
+		t.Fatalf("%s was not published. got %v", auroraIsReplicaMetric, got)
+	}
+	if isReplica.value != 0 {
+		t.Errorf("%s is %v on the writer, want 0", auroraIsReplicaMetric, isReplica.value)
 	}
 }
 
@@ -149,35 +184,50 @@ func TestAConfirmedNonAuroraReportsUnsupported(t *testing.T) {
 // with no labels emits the same name and the same empty label set each time,
 // and prometheus.Registry.Gather rejects the second as "collected before with
 // the same name and label values". On /metrics the handler continues on error
-// and the samples simply vanish; on /probe it is a 500 for the whole target.
+// and the duplicate is dropped, so the family is short of the samples it
+// should have. On /probe it is a 500 for the whole target.
 //
 // Nothing else checks this. Changing aurora_replication to scopeDatabase left
-// the whole suite green, which is how this test came to be written.
+// the whole suite green, which is how this test came to be written. It was
+// then written with a hand-kept list of three collectors, which covered three
+// of the five that qualify, so setting the wal collector to scopeDatabase
+// also left the suite green. The list is derived now.
 func TestLabelFreeCollectorsAreClusterScoped(t *testing.T) {
-	labelFree := []string{
-		"replication",
-		auroraReplicationCollectorName,
-		"postmaster",
+	labelFree, err := labelFreeCollectors(".")
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Reachable: the derivation returns an error rather than an empty map
+	// when it finds no descriptors, so an empty map here means the package
+	// genuinely has no label-free series and this test has nothing to say.
+	if len(labelFree) == 0 {
+		t.Fatal("no label-free collectors were found, so this test proves nothing")
 	}
 
-	cluster := map[string]bool{}
-	for _, name := range ClusterScopedCollectors() {
-		cluster[name] = true
+	names := make([]string, 0, len(labelFree))
+	for name := range labelFree {
+		names = append(names, name)
 	}
-	// A collector disabled by default would be absent from that list for a
-	// reason that has nothing to do with scope, so read the scope directly.
-	for _, name := range labelFree {
+	sort.Strings(names)
+
+	// A collector disabled by default is still checked. Scope is read
+	// directly rather than through ClusterScopedCollectors, which leaves out
+	// the disabled ones for a reason that has nothing to do with scope.
+	for _, name := range names {
 		scope, ok := collectorScopes[name]
 		if !ok {
-			t.Errorf("%s is not registered, so this test is pinning a collector that no longer exists", name)
+			t.Errorf("%s publishes %v with no labels and is not registered, so this test is pinning a collector that no longer exists", name, labelFree[name])
 			continue
 		}
 		if scope != scopeCluster {
-			t.Errorf("%s publishes label-free series and is %s-scoped. Run once per database it emits duplicate name and label pairs, which Gather rejects: samples disappear from /metrics and /probe returns 500",
-				name, scope)
+			t.Errorf("%s publishes %v with no labels and is %s-scoped. Run once per database it emits duplicate name and label pairs, which Gather rejects: samples go missing from /metrics and /probe returns 500",
+				name, labelFree[name], scope)
 		}
 	}
-	if len(labelFree) == 0 {
-		t.Fatal("no collectors were checked, so this test proves nothing")
+
+	// The collector this test was written for has to be among them, or the
+	// derivation has stopped seeing emitters that declare no descriptors.
+	if _, ok := labelFree[auroraReplicationCollectorName]; !ok {
+		t.Errorf("%s publishes two label-free series from another file's descriptors and the derivation did not find it", auroraReplicationCollectorName)
 	}
 }

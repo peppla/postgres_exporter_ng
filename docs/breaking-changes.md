@@ -318,17 +318,36 @@ from its count on the servers that cannot run them, which is the correction.
 
 The `aurora_replication` collector runs only on Aurora and reports unsupported
 on everything else. It is enabled by default, so every server that is not
-Aurora, which is nearly all of them, now publishes one more series on every
+Aurora, which is nearly all of them, now publishes two more series on every
 scrape:
 
 ```
-pg_scrape_collector_unsupported{collector="aurora_replication",reason="distribution"} 1
+pg_scrape_collector_unsupported{collector="aurora_replication",datname="",reason="distribution"} 1
+pg_scrape_collector_duration_seconds{collector="aurora_replication",datname=""} 0.0001
 ```
+
+Corrected 2026-12-14. This said one series. The three entries above it were
+one series each, because those collectors already reported a duration and only
+swapped success for unsupported. This is a new collector, so it brings its
+duration series with it.
+
+It is cluster-scoped, so it is not counted in the database coverage numbers
+described in the paragraph below, which is about the three database-scoped
+collectors above. `pg_collector_databases_unsupported` does not move because
+of it.
 
 Nothing stops working. If you built a panel or an alert on
 `pg_scrape_collector_unsupported` after the change above, it now has a
 permanent hit on every standard PostgreSQL server, and the panel wants a
 `collector!="aurora_replication"` filter or a count that expects one.
+
+On Aurora it publishes `pg_replication_lag_seconds` and
+`pg_replication_is_replica`, the same two names the `replication` collector
+publishes elsewhere. `pg_replication_is_replica` is new on Aurora: the query
+file this replaces published only the lag there. The HELP text on both comes
+from `pg_replication.go` and describes the ordinary PostgreSQL meaning, so on
+Aurora the text a dashboard shows is narrower than what the number is.
+`docs/metric-catalog.md` has the full reading.
 
 Turn the collector off with `--no-collector.aurora_replication` if you have no
 Aurora. Nothing else is lost by doing so.

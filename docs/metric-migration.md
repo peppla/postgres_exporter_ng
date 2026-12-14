@@ -126,10 +126,11 @@ file did, runs only on Aurora, and reports unsupported everywhere else, which
 is the mirror of what the `replication` collector does. Both publish
 `pg_replication_lag_seconds`, so a dashboard asks one question either way.
 
-Two things are deliberately not the same. The file wrapped the lag in
-`COALESCE(..., 0)`, publishing a reader with no reported lag as fully caught
-up; the collector leaves it absent. And what the maximum is taken over on a
-reader is not established, which `docs/metric-catalog.md` states in full.
+Two things are not the same. The file wrapped the lag in `COALESCE(..., 0)`,
+publishing a reader with no reported lag as fully caught up. The collector
+leaves it absent. And the maximum on a reader is taken over the whole cluster,
+so every reader publishes the worst lag anywhere rather than its own, which
+`docs/metric-catalog.md` states in full.
 
 Still not measured against Aurora. Both the file's behaviour and the
 collector's are read from the SQL. The collector's query text is exercised

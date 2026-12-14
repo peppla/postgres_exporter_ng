@@ -300,24 +300,54 @@ catalogue once however many collectors can produce it.
 
 The measurement is not the same one `replication` makes. There the lag is the
 age of the last replayed transaction, computed by the server about itself.
-Here it is the largest lag `aurora_replica_status()` reports. They answer the
-same question and they are not interchangeable to within a second. On a server
+Here it is the largest lag `aurora_replica_status()` reports, and AWS defines
+that as the time the page cache of a reader is behind the page cache of the
+writer. The two answer the same operational question and they are not the same
+measurement, so they are not interchangeable to within a second. On a server
 in recovery whose lag the cluster does not report, the value is absent rather
 than zero.
 
-One thing about this metric is not established. `aurora_replica_status()`
-describes the cluster, so if a reader sees a row for every instance then every
-reader publishes the same number, the worst lag anywhere in the cluster,
-instead of its own. An alert on that fires for healthy readers and names the
-wrong instance.
+Updated 2026-12-14, and the paragraph this replaces was wrong twice.
 
-This is inherited from `queries-mr.yaml`, which computed it the same way
-against real Aurora for years. It is kept rather than corrected because
-nothing in this project can test Aurora, and narrowing it would mean guessing
-at a function we cannot confirm exists. Settling it takes one reading of
-`aurora_replica_status()` from a reader in a real cluster. Until then, read
-this metric on an Aurora reader as a cluster-level figure rather than an
-instance-level one.
+What the figure covers is settled. AWS documents `aurora_replica_status()` as
+reporting metrics for all instances in the cluster, and its example output is
+one row per instance, a writer and two readers. So every reader in a cluster
+publishes the same number here, the worst lag anywhere, rather than its own.
+An alert on it fires for healthy readers and names the wrong instance. On a
+cluster with a single reader the figure is that reader's own lag, which is the
+common small case. The writer's row carries a NULL lag in the documented
+example and SQL `MAX` ignores NULLs, so the writer does not pull the figure to
+nothing.
+
+Narrowing it is possible, which this catalogue previously denied. It said that
+narrowing would mean guessing at a function that could not be confirmed to
+exist. `aurora_db_instance_identifier()` is documented, it is available from
+Aurora PostgreSQL 10.21, 11.16, 12.11 and 13.7 onwards, which covers every
+version this exporter supports, and AWS's own example joins it against
+`aurora_replica_status()` on `server_id` to select the connected instance's
+row.
+
+The cluster-wide figure is kept for three reasons that are not that one. It is
+what `queries-mr.yaml` computed against real Aurora for years. Nothing in this
+project can test Aurora, so a narrowed query would ship unexercised. And
+narrowing changes what the metric means on every Aurora reader, which is a
+product decision rather than a correction. Until it is taken, read this metric
+on an Aurora reader as a cluster-level figure rather than an instance-level
+one.
+
+The HELP text on both metrics comes from the `replication` collector and
+describes the ordinary PostgreSQL meaning. On Aurora the text a dashboard
+shows is narrower than what the number is. That is the price of the two
+collectors sharing one descriptor, which is what keeps this catalogue's drift
+checks covering both.
+
+A role that can see `aurora_version` but cannot execute
+`aurora_replica_status()` makes this collector fail rather than report
+unsupported, so `pg_scrape_collector_success` reads 0 for it on every scrape.
+AWS documents no privilege requirement for either function, so whether that is
+reachable on a real cluster is unknown. It is recorded here rather than
+guarded against, because guarding it would mean treating a genuine failure as
+an absent feature.
 
 ## replication
 
