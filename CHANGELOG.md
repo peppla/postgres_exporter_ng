@@ -1,5 +1,24 @@
 ## [Unreleased]
 
+* [BUGFIX] `pg_stat_wal_receiver_replay_backlog_bytes` no longer reports a
+  standby as fully caught up when it cannot read the flushed position.
+  `GREATEST` ignores a NULL argument rather than returning NULL, so the clamp
+  turned an unknown distance into zero. The guard in front of it covered the
+  replay position only. `flushed_lsn` is NULL for a role with neither
+  `pg_read_all_stats` nor `pg_monitor`, because `pg_stat_get_wal_receiver`
+  reports only `pid` to such a role and nulls every other column, so a
+  restricted monitoring role reached this on an ordinary standby. Both
+  operands are guarded now and the metric is absent when either is unknown.
+* [CHANGE] The `upstream_host` label on the `stat_wal_receiver` metrics now
+  comes from the `sender_host` column instead of a regex over `conninfo`
+  looking for `host=`. The regex answered a different question and often
+  answered it wrong. Measured on PostgreSQL 19: a `primary_conninfo` using
+  `hostaddr` or a service name has no `host=` in it and produced an empty
+  label, and a multi-host `primary_conninfo` produced the whole list,
+  `db1,db2`, as one label value. Anything selecting on `upstream_host` on
+  such a standby matched nothing before and matches the host now, which
+  changes series identity for those samples.
+
 * [CHANGE] The three `state` values have defaults now: 64 collection profiles,
   256 probe connections, and an idle window of 24 hours. The section had none
   before, so an exporter without one refused nothing and released nothing, and

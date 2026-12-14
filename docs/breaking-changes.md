@@ -40,19 +40,17 @@ name that says what it is rather than that it came from a file.
 | `pg_custom_stat_wal_receiver_latest_end_time_seconds` | `pg_stat_wal_receiver_latest_end_time` |
 | `pg_custom_stat_wal_receiver_last_msg_send_time_seconds` | `pg_stat_wal_receiver_last_msg_send_time` |
 | `pg_custom_stat_wal_receiver_last_msg_receipt_time_seconds` | `pg_stat_wal_receiver_last_msg_receipt_time` |
-| `pg_custom_stat_wal_receiver_written_lsn_bytes` | not written yet |
+| `pg_custom_stat_wal_receiver_written_lsn_bytes` | none, by decision, see below |
 | `pg_custom_stat_wal_receiver_lag_bytes` | `pg_stat_wal_receiver_replay_backlog_bytes` |
-| `pg_custom_stat_wal_receiver_lag_time_seconds` | not written yet |
+| `pg_custom_stat_wal_receiver_lag_time_seconds` | none, by decision, see below |
 
 `lag_bytes` has a replacement that the server computes, clamped at zero and
 absent rather than zero when there is no active receiver.
 
-This paragraph said the two entries marked "not written yet" were what kept
-`queries-hr.yml` shipping. The file was removed on 2026-12-12 and the section
-below records it. The two are deliberate removals, not gaps.
-
-Updated 2026-12-12. The other two are not getting a replacement, and that is a
-decision rather than a gap. Both were measured on a primary and standby pair,
+Updated 2026-12-12, corrected 2026-12-14. `written_lsn_bytes` and
+`lag_time_seconds` are not getting a replacement, and that is a decision
+rather than a gap. Both table cells used to read "not written yet", which said
+the opposite. Both were measured on a primary and standby pair,
 with the runs in `notes/evidence/wal-receiver-rate-separation`.
 
 `written_lsn` tracks `latest_end_lsn` to within a few hundred bytes. Across 120
@@ -69,13 +67,17 @@ that happened to be delivered through it.
 All 24 of its metrics were checked one at a time before the file went, not by
 namespace. 21 have a replacement, and 3 are recorded below as decisions not to
 replace. The replacements are all gauges, matching the types the file
-published, and 19 of the 21 compute the same expression the file computed.
+published, and 17 of the 21 compute the same expression the file computed.
 
-The two that do not are `lag_bytes` and `received_lsn`, both described below.
+Corrected 2026-12-14. That count read 19 and named `lag_bytes` and
+`received_lsn` as the only exceptions. The two subscription timestamps differ
+as well, which makes four, and they are described below with the rest.
 
-Four differences are not visible in the mapping table above.
+Seven differences are not visible in the mapping table above.
 
-**The publication metrics gain a label.** The file published
+#### The publication metrics gain a label
+
+The file published
 `pg_custom_publication_*` with one label, `pubname`. The collector publishes
 `pg_publication_*` with `datname` and `pubname`. An added label changes series
 identity, so a selector like `pg_custom_publication_pubinsert{pubname="sales"}`
@@ -86,26 +88,80 @@ The label is there because publications are per-database. Without it, two
 publications with the same name in different databases collapsed into one
 series, and the value you got depended on which database was scraped last.
 
-**`pg_publication_pubtruncate` is new.** The file had no counterpart. Additive,
-so nothing breaks, but it is there and the file never offered it.
+#### `pg_publication_pubtruncate` is new
 
-**`pg_custom_stat_wal_receiver_lag_bytes` is computed differently.** The file
+The file had no counterpart. Additive, so nothing breaks, but it is there and
+the file never offered it.
+
+#### `pg_custom_stat_wal_receiver_lag_bytes` is computed differently
+
+The file
 subtracted the replay position from `latest_end_lsn`, the last position
 reported back to the sender, with no clamp and no guard. Its replacement
-subtracts it from `flushed_lsn`, the last position actually written to disk,
-clamps at zero so a concurrent read cannot produce a negative distance, and
-returns nothing rather than zero when the replay position is unknown. The old
-expression could publish a negative number, and could publish zero for a
-standby that was not caught up.
+subtracts it from `flushed_lsn`, the last position flushed to disk, clamps at
+zero so a concurrent read cannot produce a negative distance, and returns
+nothing rather than zero when either position is unknown. The old expression
+could publish a negative number, and could publish zero for a standby that was
+not caught up.
 
-**`pg_custom_stat_subscription_received_lsn` changes from nothing to a value.**
+Corrected 2026-12-14. This said `flushed_lsn` was the last position written to
+disk, which is the definition of `written_lsn`, the column next to it. It also
+said the replacement guarded the replay position, which was all it guarded
+until 2026-12-14. `GREATEST` ignores a NULL on either side, so a NULL
+`flushed_lsn` produced the same false zero. `flushed_lsn` is NULL for a role
+with neither `pg_read_all_stats` nor `pg_monitor`, because
+`pg_stat_get_wal_receiver` reports only `pid` to such a role, so an ordinary
+restricted monitoring role reached it. Both operands are guarded now.
+
+#### `pg_custom_stat_subscription_received_lsn` changes from nothing to a value
+
 It selected a `pg_lsn` without converting it. A `pg_lsn` reaches the query
 engine as the string `0/1FDF5FA0`, which it cannot parse, so the metric was
 never published. Its replacement publishes the position in bytes.
 
+#### The subscription timestamps gain sub-second precision
+
+`pg_custom_stat_subscription_last_msg_send_time` and `_last_msg_receipt_time`
+selected the raw `timestamptz`. The query engine converts a timestamp with
+`Unix()`, which truncates to whole seconds. Their replacements use
+`EXTRACT(EPOCH FROM ...)` and keep the fraction. The values agree to the
+second and no longer agree exactly, so a recording rule comparing one to the
+other will see sub-second differences that were not there before.
+
+#### The WAL receiver host label changes name and source
+
+The file labelled its WAL receiver metrics `primary_host`, taken from
+`sender_host`. The collector labels them `upstream_host`. Until 2026-12-14 it
+filled that label with a regex over `conninfo` looking for `host=`, which is a
+different question. Measured on PostgreSQL 19: a `primary_conninfo` using
+`hostaddr` or a service name has no `host=` in it and produced an empty label,
+and a multi-host `primary_conninfo` produced the whole list, `db1,db2`, as one
+label value. The collector now takes `sender_host`, the same column the file
+used, so only the label name differs.
+
+#### An unknown value becomes an absent series rather than NaN
+
+The query engine publishes NaN when a column is NULL, so the series existed
+and read as NaN. The collectors leave the sample out instead. Ten of the 21
+replacements can do this: the three `pg_custom_stat_replication_*_lag_seconds`
+on a standby that has not reported, the two `pg_custom_replication_slots_*_lsn`
+metrics, the three `pg_custom_stat_wal_receiver_*_time_seconds`, and the two
+subscription timestamps.
+
+Absent is the more honest answer and the rest of this rewrite is built on it.
+It still changes queries: `absent()` returned nothing before and fires now,
+and a panel that showed a gap for NaN now shows no series at all.
+
+### The other files
+
 The other two files the exporter ships, `queries-mr.yaml` and
 `queries-lr.yaml`, are not affected by this change. Their metrics have not been
 audited the same way yet and they keep shipping until they have been.
+
+Corrected 2026-12-14. There is a third, `queries-postgres-uptime.yml`, which
+publishes `pg_postmaster_uptime_seconds`. It was in no document and in no
+drift check until then. It is not affected by this change either, and it keeps
+shipping. `docs/metric-migration.md` now carries its row.
 
 ## The WAL receiver positions, 2026-12-12
 

@@ -91,8 +91,17 @@ var (
 	// returning NULL, so GREATEST(0, flushed_lsn - NULL) is 0, not NULL. A
 	// receiver row whose replay position is unknown would have published a
 	// backlog of zero, which is the exact false reading the rest of this
-	// collector avoids. TestWalReceiverBacklogIsNullWhenReplayPositionIsNull
-	// evaluates the shipped expression against a server to hold that.
+	// collector avoids.
+	//
+	// Both operands are guarded, because GREATEST ignores a NULL whichever
+	// side it came from. flushed_lsn is NULL for a role without the
+	// privileges to read it: pg_stat_get_wal_receiver reports only pid to a
+	// role that has neither pg_read_all_stats nor pg_monitor and nulls every
+	// other column, so a restricted monitoring role is the ordinary way to
+	// reach this, not a rare one. Guarding only the replay position published
+	// a backlog of zero for a standby that may be any distance behind.
+	// TestWalReceiverBacklogIsNullWhenEitherPositionIsNull evaluates the
+	// shipped expression against a server to hold that.
 	statWalReceiverReplayBacklog = prometheus.NewDesc(
 		prometheus.BuildFQName(namespace, statWalReceiverSubsystem, "replay_backlog_bytes"),
 		"Write-ahead log this standby has received and flushed to disk and not yet replayed, in bytes. Absent when there is no active WAL receiver.",
@@ -121,9 +130,19 @@ var (
 	// TestWalReceiverViewHasFlushedLSN holds that premise against a real
 	// server, so a version that ever drops the column fails a test rather than
 	// silently losing the metric.
+	// upstream_host comes from sender_host, the host this receiver is
+	// actually connected to. It used to be a regex over conninfo looking for
+	// "host=", which answers a different question and often answers it wrong.
+	// Measured against PostgreSQL 19: a primary_conninfo using hostaddr or a
+	// service name has no "host=" at all and produced an empty label, and a
+	// multi-host primary_conninfo produced the whole list, "db1,db2", as one
+	// label value. sender_host reports the single host in use in every case,
+	// and the retired queries-hr.yml labelled the same metrics from the same
+	// column. The column has been in the view since PostgreSQL 11, so every
+	// version this exporter supports has it.
 	pgStatWalReceiverQuery = `
 	SELECT
-		trim(both '''' from substring(conninfo from 'host=([^ ]*)')) as upstream_host,
+		sender_host as upstream_host,
 		slot_name,
 		status,
 		receive_start_tli,
@@ -133,7 +152,7 @@ var (
 		extract(epoch from latest_end_time) as latest_end_time,
 		substring(slot_name from 'repmgr_slot_([0-9]*)') as upstream_node,
 		CASE
-			WHEN pg_last_wal_replay_lsn() IS NULL THEN NULL
+			WHEN pg_last_wal_replay_lsn() IS NULL OR flushed_lsn IS NULL THEN NULL
 			ELSE GREATEST(0, flushed_lsn - pg_last_wal_replay_lsn())::float8
 		END as replay_backlog_bytes
 	FROM pg_catalog.pg_stat_wal_receiver

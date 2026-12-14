@@ -127,6 +127,22 @@ is read from the query file and the collector rather than measured.
 
 Everything else this file produces has a replacement that is switched on.
 
+## queries-postgres-uptime.yml
+
+| namespace | replacement | status |
+| --- | --- | --- |
+| `pg_postmaster_uptime` | the `postmaster` collector, as `pg_postmaster_start_time_seconds` | covered by derivation, see below |
+
+Added 2026-12-14. This file was left out of this document and out of the drift
+check until then, so for as long as both existed a namespace added to it would
+have been invisible to both.
+
+It publishes one metric, `pg_postmaster_uptime_seconds`, which is
+`now() - pg_postmaster_start_time()`. The `postmaster` collector publishes the
+start time itself, so the uptime is `time() - pg_postmaster_start_time_seconds`
+in a query. That is a real change for anyone reading the uptime directly, and
+retiring this file needs that written down first. It is not retired here.
+
 ## queries-hr.yml, removed 2026-12-12
 
 The file no longer ships. These rows stay because they are the only record of
@@ -140,7 +156,14 @@ them here now that there is no file for the drift check to read.
 | `pg_custom_stat_replication` | the `stat_replication` collector | covered |
 | `pg_custom_stat_activity_walsender` | the `stat_activity_walsender` collector | covered |
 | `pg_custom_stat_subscription` | the `stat_subscription` collector | covered, and one of its metrics works for the first time |
-| `pg_custom_publication` | the `publication` collector | covered, and across every selected database rather than the connected one alone. Two differences: the collector adds a `datname` label, which changes series identity because the query file's series merged publications of the same name across databases, and it adds `pg_publication_pubtruncate`, which the query file had no counterpart for. Recorded in `docs/breaking-changes.md` |
+| `pg_custom_publication` | the `publication` collector | covered, and across every selected database rather than the connected one alone, with the caveat below. Two differences: the collector adds a `datname` label, which changes series identity because the query file's series merged publications of the same name across databases, and it adds `pg_publication_pubtruncate`, which the query file had no counterpart for. Recorded in `docs/breaking-changes.md` |
+
+Corrected 2026-12-14. "Every selected database" is the selected set, which is
+not always a superset of what the query file reached. The query file ran on
+the connection the exporter opened. The collector runs on the selected
+databases, and a non-empty include list does not add the connected database
+back. An operator connecting to `postgres` with an include list of `app` used
+to get `pg_custom_publication_*` for `postgres` and now gets nothing for it.
 
 Five of the six were covered by collectors written for this.
 
