@@ -70,8 +70,9 @@ namespace. 21 have a replacement. The other 3 are
 `pg_custom_stat_wal_receiver_lag_time_seconds` and
 `pg_custom_stat_wal_receiver_latest_end_lsn_bytes`. The first two are
 decisions not to replace, recorded in the section above this one. The third
-is a removal with its own section, under "The WAL receiver positions". The replacements are all gauges, matching the types the file
-published, and 17 of the 21 compute the same expression the file computed.
+is a removal with its own section, under "The WAL receiver positions". The
+replacements are all gauges, matching the types the file published, and 17 of
+the 21 compute the same expression the file computed.
 
 Corrected 2026-12-14. That count read 19 and named `lag_bytes` and
 `received_lsn` as the only exceptions. The two subscription timestamps differ
@@ -209,8 +210,7 @@ Corrected 2026-12-15. This said ten and named four groups. It left out the
 three `stat_replication` positions, the WAL receiver's `lag_bytes`, the
 subscription's `received_lsn`, and the walsender's `backend_start`. The list
 above is written out one metric at a time because counts stated in prose have
-been wrong repeatedly in this document, including this one. Every correction
-note in it records one.
+been wrong repeatedly in this document, including this one.
 
 Absent is the more honest answer and the rest of this rewrite is built on it.
 It still changes queries: `absent()` returned nothing before and fires now,
