@@ -68,9 +68,9 @@ All 24 of its metrics were checked one at a time before the file went, not by
 namespace. 21 have a replacement. The other 3 are
 `pg_custom_stat_wal_receiver_written_lsn_bytes`,
 `pg_custom_stat_wal_receiver_lag_time_seconds` and
-`pg_custom_stat_wal_receiver_latest_end_lsn_bytes`, all recorded below: the
-first two as decisions not to replace, the third as a removal with its own
-section. The replacements are all gauges, matching the types the file
+`pg_custom_stat_wal_receiver_latest_end_lsn_bytes`. The first two are
+decisions not to replace, recorded in the section above this one. The third
+is a removal with its own section, under "The WAL receiver positions". The replacements are all gauges, matching the types the file
 published, and 17 of the 21 compute the same expression the file computed.
 
 Corrected 2026-12-14. That count read 19 and named `lag_bytes` and
@@ -120,7 +120,7 @@ with neither `pg_read_all_stats` nor `pg_monitor`, because
 `pg_stat_get_wal_receiver` reports only `pid` to such a role, so an ordinary
 restricted monitoring role reached it. Both operands are guarded now.
 
-#### `pg_custom_stat_subscription_received_lsn` changes from nothing to a value
+#### `pg_custom_stat_subscription_received_lsn` changes from NaN or nothing to a position
 
 It selected a `pg_lsn` without converting it. A `pg_lsn` reaches the query
 engine as the string `0/1FDF5FA0`, which it cannot parse, so the metric was
@@ -130,9 +130,10 @@ bytes.
 It was not silent in every case, and this section said it was. A subscription
 with no received position at all gives a NULL rather than a `pg_lsn` string,
 and the query engine turns a NULL into NaN and publishes it, so the series
-existed and read as NaN. The longer account is further down this document
-under the subscription section. So the change is from a series that was either
-absent or NaN to one that carries a position when there is one.
+existed and read as NaN. The longer account is under "The WAL receiver
+positions" below, which is where this metric's measurement was written up. So
+the change is from a series that was either absent or NaN to one that carries
+a position when there is one.
 
 #### The subscription timestamps gain sub-second precision
 
@@ -152,8 +153,9 @@ different question. Measured on PostgreSQL 19: a `primary_conninfo` using
 `hostaddr` or a service name has no `host=` in it and produced an empty label,
 and a multi-host `primary_conninfo` produced the whole list, `db1,db2`, as one
 label value. A standby connected over a Unix socket now gets the socket
-directory path in the label, where the regex gave an empty string. The collector now takes `sender_host`, the same column the file
-used, so the value is the one the file published.
+directory path in the label, where the regex gave an empty string. The
+collector now takes `sender_host`, the same column the file used, so the
+value is the one the file published.
 
 Corrected 2026-12-15. This said only the label name differs. The label set
 differs as well. The file published these metrics with two labels, `status`
@@ -206,8 +208,9 @@ every supported version.
 Corrected 2026-12-15. This said ten and named four groups. It left out the
 three `stat_replication` positions, the WAL receiver's `lag_bytes`, the
 subscription's `received_lsn`, and the walsender's `backend_start`. The list
-above is written out one metric at a time because the count has been wrong
-once already here and five times elsewhere in this document.
+above is written out one metric at a time because counts stated in prose have
+been wrong repeatedly in this document, including this one. Every correction
+note in it records one.
 
 Absent is the more honest answer and the rest of this rewrite is built on it.
 It still changes queries: `absent()` returned nothing before and fires now,
