@@ -93,8 +93,8 @@ func parsePackageFiles(dir string) (*token.FileSet, []*ast.File, error) {
 	return fset, files, nil
 }
 
-// labelFreeCollectors returns, for every collector that publishes at least one
-// series with no labels, the names of those series.
+// labelFreeCollectors returns, for every collector that uses at least one
+// descriptor with no labels, the names of the series those descriptors carry.
 //
 // It is derived rather than listed, in two steps, because a hand-written list
 // goes stale silently. First every prometheus.NewDesc in the package with an
@@ -104,15 +104,24 @@ func parsePackageFiles(dir string) (*token.FileSet, []*ast.File, error) {
 // that looked only at declarations would miss the collector this test was
 // written for.
 //
-// The second step counts any mention of the descriptor's variable, not only
-// its appearance as the first argument of prometheus.MustNewConstMetric. It
-// used to match that one shape, which left four ways of emitting the same
-// descriptor unseen: assigning it to a local first, holding it in a slice,
-// passing it to a helper closure like the one in pg_stat_walreceiver.go, and
-// calling prometheus.NewConstMetric instead of the Must form. The scope check
-// then passed for a database-scoped collector publishing a label-free series,
-// which is the defect it exists to catch. A mention is a coarser signal and
-// can over-report, which fails loudly and is the safe direction.
+// The second step looks for the descriptor's variable in the positions that
+// hand it onwards: an argument to a call, the right of an assignment or a var
+// declaration, an element of a composite literal. It used to match one shape
+// only, the first argument of prometheus.MustNewConstMetric, which left four
+// ways of emitting the same descriptor unseen: assigning it to a local first,
+// holding it in a slice, passing it to a helper closure like the one in
+// pg_stat_walreceiver.go, and calling prometheus.NewConstMetric instead of
+// the Must form. The scope check then passed for a database-scoped collector
+// publishing a label-free series, which is the defect it exists to catch.
+//
+// Matching every mention instead was tried and gave up too much. It reported
+// a collector that only compares the variable, one that declares a descriptor
+// and never emits it, and one with an unrelated local of the same name. The
+// hand-on positions keep the four shapes above and drop those three.
+//
+// What is left proves use rather than emission. A bare assignment such as
+// _, _ = pgX, pgY counts, so the messages say a collector uses a descriptor
+// rather than that it publishes a series.
 //
 // One shape is still invisible here: a descriptor built inside a function
 // rather than assigned to a package-level variable. readMetricInventory does
@@ -149,26 +158,47 @@ func labelFreeCollectors(dir string) (map[string][]string, error) {
 	var failures []string
 	for _, file := range files {
 		ast.Inspect(file, func(n ast.Node) bool {
-			ident, ok := n.(*ast.Ident)
-			if !ok {
+			// The positions that hand a descriptor onwards: an argument to a
+			// call, the right of an assignment or a var declaration, an
+			// element of a composite literal. A descriptor reaches a
+			// MustNewConstMetric through one of these however many steps it
+			// takes to get there.
+			var handedOn []ast.Expr
+			switch node := n.(type) {
+			case *ast.CallExpr:
+				handedOn = node.Args
+			case *ast.AssignStmt:
+				handedOn = node.Rhs
+			case *ast.ValueSpec:
+				handedOn = node.Values
+			case *ast.CompositeLit:
+				handedOn = node.Elts
+			default:
 				return true
 			}
-			metric, ok := nameOf[ident.Name]
-			if !ok {
-				return true
-			}
-			pos := fset.Position(ident.Pos())
-			path := trimDir(pos.Filename)
-			collector, ok := registered[path]
-			if !ok {
-				failures = append(failures,
-					fmt.Sprintf("%s:%d names the label-free descriptor for %s and the file registers no collector, so its scope cannot be checked",
-						path, pos.Line, metric))
-				return true
-			}
-			if key := collector + "/" + metric; !seen[key] {
-				seen[key] = true
-				out[collector] = append(out[collector], metric)
+
+			for _, expr := range handedOn {
+				ident, ok := expr.(*ast.Ident)
+				if !ok {
+					continue
+				}
+				metric, ok := nameOf[ident.Name]
+				if !ok {
+					continue
+				}
+				pos := fset.Position(ident.Pos())
+				path := trimDir(pos.Filename)
+				collector, ok := registered[path]
+				if !ok {
+					failures = append(failures,
+						fmt.Sprintf("%s:%d passes on the label-free descriptor for %s and the file registers no collector, so its scope cannot be checked",
+							path, pos.Line, metric))
+					continue
+				}
+				if key := collector + "/" + metric; !seen[key] {
+					seen[key] = true
+					out[collector] = append(out[collector], metric)
+				}
 			}
 			return true
 		})

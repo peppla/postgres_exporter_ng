@@ -299,7 +299,7 @@ This collector publishes no metric names of its own. It fills
 once in the `replication` section below, because a metric belongs in this
 catalogue once however many collectors can produce it.
 
-The measurement is not the same one `replication` makes. There the lag is the
+The lag is not the same measurement `replication` makes. There the lag is the
 age of the last replayed transaction, computed by the server about itself.
 Here it is this instance's own row from `aurora_replica_status()`, and AWS
 defines that figure as the time the page cache of a reader is behind the page
@@ -308,10 +308,10 @@ not the same measurement, so they are not interchangeable to within a second.
 On a server in recovery whose lag the cluster does not report, the value is
 absent rather than zero.
 
-Updated 2026-12-14. The sentence above said the figure
-was the largest lag the cluster reported, which was true until the query
-started selecting this instance's row and was then left behind twice while the
-paragraphs around it were corrected.
+Updated 2026-12-14. An earlier wording of this section said the figure was the
+largest lag the cluster reported. That was true until the query started
+selecting this instance's row, and several sentences describing the old
+reading outlived the change.
 
 The lag published here is this instance's own. `aurora_replica_status()`
 reports every instance in the cluster, so the maximum over it is the worst lag
@@ -335,11 +335,17 @@ An instance that does not appear in the status table leaves the lag absent
 rather than zero, which is the same answer a reported row with a NULL lag
 gives. The writer never reaches this arm: it takes the zero branch, and that
 zero is a measurement. That is about which value is computed, not about
-permission. PostgreSQL checks EXECUTE on every function named in the
-statement when the expression is initialised, before any arm is chosen, so
-the privilege failure described at the end of this section reaches the writer
-too. Measured on PostgreSQL 19 against a stand-in whose EXECUTE was revoked
-from PUBLIC: the query raised 42501 on a server that was not in recovery.
+permission. EXECUTE is checked on a function when the expression is
+initialised, which happens before any arm is chosen, so the privilege failure
+described at the end of this section reaches the writer too.
+
+That holds for an arm that survives planning, which this one does because
+`pg_is_in_recovery()` is volatile and cannot be folded. An arm under a
+constant condition is removed at plan time and never checked. Both measured
+on PostgreSQL 19 against a stand-in whose EXECUTE was revoked from PUBLIC:
+`CASE WHEN NOT pg_is_in_recovery() THEN 0 ELSE f() END` raised 42501 on a
+server that was not in recovery, and `CASE WHEN false THEN f() ELSE 0 END`
+returned 0 with no error.
 
 The number is still AWS's definition rather than PostgreSQL's.
 `replica_lag_in_msec` is how far the reader's page cache trails the writer's,

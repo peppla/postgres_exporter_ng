@@ -236,11 +236,11 @@ func TestLabelFreeCollectorsAreClusterScoped(t *testing.T) {
 	for _, name := range names {
 		scope, ok := collectorScopes[name]
 		if !ok {
-			t.Errorf("%s publishes %v with no labels and is not registered, so this test is pinning a collector that no longer exists", name, labelFree[name])
+			t.Errorf("%s uses the label-free descriptors %v and is not registered, so this test is pinning a collector that no longer exists", name, labelFree[name])
 			continue
 		}
 		if scope != scopeCluster {
-			t.Errorf("%s publishes %v with no labels and is %s-scoped. Run once per database it emits duplicate name and label pairs, which Gather rejects: samples go missing from /metrics and /probe returns 500",
+			t.Errorf("%s uses the label-free descriptors %v and is %s-scoped. Run once per database it emits duplicate name and label pairs, which Gather rejects: samples go missing from /metrics and /probe returns 500",
 				name, labelFree[name], scope)
 		}
 	}
@@ -248,6 +248,6 @@ func TestLabelFreeCollectorsAreClusterScoped(t *testing.T) {
 	// The collector this test was written for has to be among them, or the
 	// derivation has stopped seeing emitters that declare no descriptors.
 	if _, ok := labelFree[auroraReplicationCollectorName]; !ok {
-		t.Errorf("%s publishes two label-free series from another file's descriptors and the derivation did not find it", auroraReplicationCollectorName)
+		t.Errorf("%s uses two label-free descriptors from another file and the derivation did not find it", auroraReplicationCollectorName)
 	}
 }
