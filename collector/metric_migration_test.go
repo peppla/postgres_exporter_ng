@@ -37,11 +37,101 @@ import (
 const migrationPath = "../docs/metric-migration.md"
 
 // shippedQueryFiles are the query files this repository ships, relative to
-// the collector package.
+// the collector package. All of them. queries-postgres-uptime.yml was missing
+// from this list, so its namespace was in no document and no drift check, and
+// a namespace added to it would have stayed invisible.
 var shippedQueryFiles = []string{
-	"../queries-hr.yml",
 	"../queries-mr.yaml",
 	"../queries-lr.yaml",
+	"../queries-postgres-uptime.yml",
+}
+
+// retiredNamespaces were shipped in queries-hr.yml, which was removed on
+// 2026-12-12 once every one of its 24 metrics had a replacement or a recorded
+// decision not to replace it.
+//
+// They are listed here because deleting the file deleted what
+// TestMigrationMappingCoversEveryShippedNamespace reads. Without this list the
+// mapping rows for these six could be deleted and no test would notice, which
+// would leave somebody upgrading with no record of where their metrics went.
+// The rows outlive the file precisely because the file is gone.
+var retiredNamespaces = []string{
+	"pg_custom_replication_slots",
+	"pg_custom_stat_wal_receiver",
+	"pg_custom_stat_replication",
+	"pg_custom_stat_activity_walsender",
+	"pg_custom_stat_subscription",
+	"pg_custom_publication",
+}
+
+// retiredMetrics is every metric queries-hr.yml published, recovered from the
+// file at the commit before it was deleted. The breaking changes document
+// needs a removal row for each one, and nothing else holds it to that now
+// that the file TestBreakingChangesListEveryCustomMetric read is gone.
+//
+// Namespaces are not enough here. A namespace name is a prefix of every one
+// of its metric names, so a check for the namespace is satisfied by any one
+// surviving row: 18 of these 24 rows could be deleted and a namespace check
+// would still pass. The list is spelled out metric by metric for that reason.
+var retiredMetrics = []string{
+	"pg_custom_replication_slots_active",
+	"pg_custom_replication_slots_restart_lsn_bytes",
+	"pg_custom_replication_slots_confirmed_flush_lsn_bytes",
+	"pg_custom_stat_wal_receiver_written_lsn_bytes",
+	"pg_custom_stat_wal_receiver_latest_end_lsn_bytes",
+	"pg_custom_stat_wal_receiver_lag_bytes",
+	"pg_custom_stat_wal_receiver_latest_end_time_seconds",
+	"pg_custom_stat_wal_receiver_lag_time_seconds",
+	"pg_custom_stat_wal_receiver_last_msg_send_time_seconds",
+	"pg_custom_stat_wal_receiver_last_msg_receipt_time_seconds",
+	"pg_custom_stat_replication_flush_lsn_bytes",
+	"pg_custom_stat_replication_write_lsn_bytes",
+	"pg_custom_stat_replication_replay_lsn_bytes",
+	"pg_custom_stat_replication_write_lag_seconds",
+	"pg_custom_stat_replication_flush_lag_seconds",
+	"pg_custom_stat_replication_replay_lag_seconds",
+	"pg_custom_stat_activity_walsender_backend_start_unix",
+	"pg_custom_stat_subscription_received_lsn",
+	"pg_custom_stat_subscription_last_msg_send_time",
+	"pg_custom_stat_subscription_last_msg_receipt_time",
+	"pg_custom_publication_puballtables",
+	"pg_custom_publication_pubinsert",
+	"pg_custom_publication_pubupdate",
+	"pg_custom_publication_pubdelete",
+}
+
+// TestRetiredNamespacesKeepTheirMappingRows holds the mapping for a query file
+// that no longer exists. The migration document maps namespaces, so that side
+// is checked per namespace. The breaking changes document lists one row per
+// metric, so that side is checked per metric.
+func TestRetiredNamespacesKeepTheirMappingRows(t *testing.T) {
+	mapping, err := os.ReadFile(migrationPath)
+	if err != nil {
+		t.Fatalf("reading the migration mapping: %s", err)
+	}
+	breaking, err := os.ReadFile(breakingChangesPath)
+	if err != nil {
+		t.Fatalf("reading the breaking changes: %s", err)
+	}
+	for _, ns := range retiredNamespaces {
+		if !strings.Contains(string(mapping), "`"+ns+"`") {
+			t.Errorf("%s was retired and the migration mapping no longer mentions it. The file is gone, so this row is the only record of what replaced it", ns)
+		}
+	}
+
+	rows := map[string]bool{}
+	for _, m := range removalRow.FindAllStringSubmatch(string(breaking), -1) {
+		rows[m[1]] = true
+	}
+	for _, name := range retiredMetrics {
+		if !rows[name] {
+			t.Errorf("%s was retired and the breaking changes have no removal row for it. The file is gone, so this row is the only record of where it went", name)
+		}
+	}
+
+	if len(retiredNamespaces) == 0 || len(retiredMetrics) == 0 {
+		t.Fatal("nothing retired was checked, so this test proves nothing")
+	}
 }
 
 // queryFileNamespace is as much of a namespace as this test needs.

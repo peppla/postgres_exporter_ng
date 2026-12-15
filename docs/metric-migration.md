@@ -127,7 +127,27 @@ is read from the query file and the collector rather than measured.
 
 Everything else this file produces has a replacement that is switched on.
 
-## queries-hr.yml
+## queries-postgres-uptime.yml
+
+| namespace | replacement | status |
+| --- | --- | --- |
+| `pg_postmaster_uptime` | the `postmaster` collector, as `pg_postmaster_start_time_seconds` | covered by derivation, see below |
+
+Added 2026-12-14. This file was left out of this document and out of the drift
+check until then, so for as long as both existed a namespace added to it would
+have been invisible to both.
+
+It publishes one metric, `pg_postmaster_uptime_seconds`, which is
+`now() - pg_postmaster_start_time()`. The `postmaster` collector publishes the
+start time itself, so the uptime is `time() - pg_postmaster_start_time_seconds`
+in a query. That is a real change for anyone reading the uptime directly, and
+retiring this file needs that written down first. It is not retired here.
+
+## queries-hr.yml, removed 2026-12-12
+
+The file no longer ships. These rows stay because they are the only record of
+where its metrics went, and `TestRetiredNamespacesKeepTheirMappingRows` holds
+them here now that there is no file for the drift check to read.
 
 | namespace | replacement | status |
 | --- | --- | --- |
@@ -136,11 +156,18 @@ Everything else this file produces has a replacement that is switched on.
 | `pg_custom_stat_replication` | the `stat_replication` collector | covered |
 | `pg_custom_stat_activity_walsender` | the `stat_activity_walsender` collector | covered |
 | `pg_custom_stat_subscription` | the `stat_subscription` collector | covered, and one of its metrics works for the first time |
-| `pg_custom_publication` | the `publication` collector | covered, and across every selected database rather than the connected one alone |
+| `pg_custom_publication` | the `publication` collector | covered, and across every selected database rather than the connected one alone, with the caveat below. Two differences: the collector adds a `datname` label, which changes series identity because the query file's series merged publications of the same name across databases, and it adds `pg_publication_pubtruncate`, which the query file had no counterpart for. Recorded in `docs/breaking-changes.md` |
+
+Corrected 2026-12-14. "Every selected database" is the selected set, which is
+not always a superset of what the query file reached. The query file ran on
+the connection the exporter opened. The collector runs on the selected
+databases, and a non-empty include list does not add the connected database
+back. An operator connecting to `postgres` with an include list of `app` used
+to get `pg_custom_publication_*` for `postgres` and now gets nothing for it.
 
 Five of the six were covered by collectors written for this.
 
-Updated 2026-12-12. The sixth is settled too, which leaves nothing in front of
+Updated 2026-12-12. The sixth is settled too, which left nothing in front of
 retiring the file. The `stat_wal_receiver` collector now differences the
 positions rather than only publishing them, as
 `pg_stat_wal_receiver_replay_backlog_bytes`.
@@ -157,16 +184,19 @@ and the standby 51514936 bytes behind it stayed under 0.002 seconds across all
 directions, and `latest_end_time` is already published for anyone who wants to
 compute an age.
 
-Retiring the file is a removal and needs its own decision. What is no longer
-true is that coverage is what holds it.
+Retiring the file was a removal and needed its own decision. It was taken on
+2026-12-12 and the file is gone, which is what this heading records. The
+sentences above were written while the decision was still ahead, and they are
+left standing rather than rewritten, with their tense corrected where it
+claimed the removal had not happened yet.
 
 `stat_wal_receiver` and `postmaster` shipped disabled and are enabled now. A
 replacement that is off is not a replacement.
 
-`pg_custom_stat_subscription_received_lsn` has never published a usable
-position. The file selects `received_lsn` without converting it, and a `pg_lsn`
-reaches the query engine as the string `0/1FDF5FA0`, which it cannot parse into
-a number, so every real position is dropped with one line at info level.
+`pg_custom_stat_subscription_received_lsn` never published a usable position.
+The file selected `received_lsn` without converting it, and a `pg_lsn` reaches
+the query engine as the string `0/1FDF5FA0`, which it cannot parse into a
+number, so every real position was dropped with one line at info level.
 Measured against PostgreSQL 18 rather than read off the code.
 
 The family does reach the wire, though, in one case: a NULL received position

@@ -649,7 +649,7 @@ The WAL receiver on a standby.
 | | |
 | --- | --- |
 | Scope | cluster |
-| Labels | `upstream_host`, `slot_name`, `status` |
+| Labels | `upstream_host`, `slot_name`, `status`. `upstream_host` is the `sender_host` column, the host this receiver is connected to. Until 2026-12-14 it was a regex over `conninfo` looking for `host=`, which was empty for a `primary_conninfo` written with `hostaddr` or a service name and was the whole list for a multi-host one |
 | Cardinality | one series per metric on a standby, none on a primary |
 | Reset | none. Every metric in this family is a gauge: two timeline identifiers, three Unix timestamps and the replay backlog. None of them is a counter, so there is no reset to read. The three LSN metrics that were taken modulo 2^52 and wrapped were removed on 2026-12-12, recorded in `docs/breaking-changes.md` |
 | Availability | all versions. Publishes nothing on a primary, where `pg_stat_wal_receiver` is empty, which is a supported collector with nothing to report and counts as a success. Not available on Aurora, where the collector publishes `pg_scrape_collector_unsupported` with `reason="distribution"` and no `pg_scrape_collector_success`. The two cases are different and now read differently. Enabled by default in this exporter. A label the server reports as NULL is published empty, and a measurement it reports as NULL is left out while the rest of the row is published |
@@ -663,7 +663,7 @@ The WAL receiver on a standby.
 | `pg_stat_wal_receiver_last_msg_receipt_time` | gauge | seconds since the epoch | 15-19 | When this server received it. The difference from the send time is the one-way delay, assuming the clocks agree. |
 | `pg_stat_wal_receiver_latest_end_time` | gauge | seconds since the epoch | 15-19 | When that was reported. |
 | `pg_stat_wal_receiver_upstream_node` | gauge | node id | 15-19 | The upstream node id, parsed out of a `repmgr_slot_N` slot name. Absent unless the slot follows that convention. |
-| `pg_stat_wal_receiver_replay_backlog_bytes` | gauge | bytes of WAL | 15-19 | Received and flushed to disk on this standby and not yet replayed. The server computes it from two positions it holds at one instant. Absent, not zero, when there is no active WAL receiver, which covers a primary, a promoted standby, and recovery from archives with no streaming connection. |
+| `pg_stat_wal_receiver_replay_backlog_bytes` | gauge | bytes of WAL | 15-19 | Received and flushed to disk on this standby and not yet replayed. The server computes it from two positions it holds at one instant. Absent, not zero, when either position is unknown, and when there is no active WAL receiver, which covers a primary, a promoted standby, and recovery from archives with no streaming connection. |
 
 ## statio_user_indexes
 
