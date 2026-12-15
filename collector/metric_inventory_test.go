@@ -106,7 +106,8 @@ func parsePackageFiles(dir string) (*token.FileSet, []*ast.File, error) {
 //
 // The second step looks for the descriptor's variable in the positions that
 // hand it onwards: an argument to a call, the right of an assignment or a var
-// declaration, an element of a composite literal. It used to match one shape
+// declaration, an element of a composite literal, the value of a keyed
+// element, a returned result. It used to match one shape
 // only, the first argument of prometheus.MustNewConstMetric, which left four
 // ways of emitting the same descriptor unseen: assigning it to a local first,
 // holding it in a slice, passing it to a helper closure like the one in
@@ -117,7 +118,18 @@ func parsePackageFiles(dir string) (*token.FileSet, []*ast.File, error) {
 // Matching every mention instead was tried and gave up too much. It reported
 // a collector that only compares the variable, one that declares a descriptor
 // and never emits it, and one with an unrelated local of the same name. The
-// hand-on positions keep the four shapes above and drop those three.
+// hand-on positions keep the four shapes above and drop the first two.
+//
+// The third is narrowed rather than dropped. Nothing here resolves an
+// identifier to the object it names, so a local variable called
+// pgReplicationLag is indistinguishable from the descriptor. A local that
+// only gets compared is quiet now, and one that is passed to a call or
+// assigned onwards still reports. That needs a local named exactly after one
+// of seven package-level descriptors, and it fails loudly when it happens.
+//
+// The keyed-element and return cases are not decoration. sharedLabelsMetric
+// is constructed as a keyed literal in pg_stat_user_tables.go, so without
+// them the derivation was blind to a shape this package already writes.
 //
 // What is left proves use rather than emission. A bare assignment such as
 // _, _ = pgX, pgY counts, so the messages say a collector uses a descriptor
@@ -173,6 +185,10 @@ func labelFreeCollectors(dir string) (map[string][]string, error) {
 				handedOn = node.Values
 			case *ast.CompositeLit:
 				handedOn = node.Elts
+			case *ast.KeyValueExpr:
+				handedOn = []ast.Expr{node.Value}
+			case *ast.ReturnStmt:
+				handedOn = node.Results
 			default:
 				return true
 			}

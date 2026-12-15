@@ -492,14 +492,16 @@ in the new `pg_collector_databases_unsupported` rather than in
 `pg_collector_databases_scraped`, so the collector engine's coverage counts
 read `scraped + failed + unsupported == attempted`.
 
-Corrected 2026-12-15. This read "a database with one of these selected",
-pointing at the collectors listed above, and all of those are cluster-scoped.
-A cluster-scoped collector runs once per server and never reaches the
-database counts, so none of them can move this gauge. What the paragraph
-describes is real and applies to database-scoped collectors. A query that computed
-coverage as `scraped / attempted` now reads below 1 on such a server, and
-`databases_unsupported` is what accounts for the difference. A database where
-a collector also failed stays in `databases_failed`.
+A query that computed coverage as `scraped / attempted` now reads below 1 on
+such a server, and `databases_unsupported` is what accounts for the
+difference. A database where a collector also failed stays in
+`databases_failed`.
+
+Corrected 2026-12-15. The first sentence read "a database with one of these
+selected", pointing at the collectors listed above, and all of those are
+cluster-scoped. A cluster-scoped collector runs once per server and never
+reaches the database counts, so none of them can move this gauge. What the
+paragraph describes is real and applies to database-scoped collectors.
 
 The custom-query engine is unchanged.
 
