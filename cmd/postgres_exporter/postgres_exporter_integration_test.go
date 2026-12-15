@@ -313,6 +313,13 @@ func (s *IntegrationSuite) TestNamespacedCollectorsAgainstServer(c *C) {
 	// Every enabled collector reports at least once. Database-local ones
 	// report once per database they ran in, so the sample count is no longer
 	// the collector count, which is what the fan-out changed.
+	//
+	// A status is one of two samples, not one. A collector this server cannot
+	// run at all reports scrape_collector_unsupported and no success beside
+	// it, which is what the unsupported path is for. Demanding a success
+	// sample from every enabled collector would assert that no collector is
+	// ever gated on version or distribution, and aurora_replication is gated
+	// on distribution and unsupported on every server this suite runs on.
 	reported := map[string]int{}
 	var failed []string
 	for _, m := range success.GetMetric() {
@@ -325,12 +332,32 @@ func (s *IntegrationSuite) TestNamespacedCollectorsAgainstServer(c *C) {
 			failed = append(failed, labels["collector"]+"/"+labels["datname"])
 		}
 	}
-	for name := range pc.Collectors {
-		c.Check(reported[name] > 0, Equals, true,
-			Commentf("%s reported no status at all", name))
+	unsupported := map[string]int{}
+	for _, m := range families["pg_scrape_collector_unsupported"].GetMetric() {
+		labels := map[string]string{}
+		for _, l := range m.GetLabel() {
+			labels[l.GetName()] = l.GetValue()
+		}
+		unsupported[labels["collector"]]++
 	}
-	c.Check(len(reported), Equals, len(pc.Collectors))
+	for name := range pc.Collectors {
+		c.Check(reported[name]+unsupported[name] > 0, Equals, true,
+			Commentf("%s reported no status at all", name))
+		// The two are exclusive. A collector reporting both would be counted
+		// in databases_scraped and databases_unsupported for the same scrape.
+		c.Check(reported[name] > 0 && unsupported[name] > 0, Equals, false,
+			Commentf("%s reported both success and unsupported", name))
+	}
+	c.Check(len(reported)+len(unsupported), Equals, len(pc.Collectors))
 	c.Check(failed, IsNil, Commentf("collectors failed against this server: %v", failed))
+
+	// This fixture is a stock PostgreSQL server, so the distribution-gated
+	// collector has to be the unsupported one. Without this the block above
+	// would still pass if every collector were quietly unsupported.
+	c.Check(unsupported["aurora_replication"] > 0, Equals, true,
+		Commentf("aurora_replication was not reported unsupported on a stock server"))
+	c.Check(len(unsupported), Equals, 1,
+		Commentf("collectors unexpectedly unsupported on a stock server: %v", unsupported))
 
 	// A collector can report success and emit nothing. pg_stat_database has a
 	// row per database on every server, so its families must carry samples.

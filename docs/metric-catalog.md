@@ -273,6 +273,117 @@ How long sessions have been idle.
 | --- | --- | --- | --- | --- |
 | `pg_process_idle_seconds` | histogram | seconds | 15-19 | Idle time of server processes, bucketed. The only histogram the built-in collectors publish. |
 
+## aurora_replication
+
+The same two metric names as `replication`, on Aurora, carrying answers to
+the same operational question from a different source. The lag is not the
+same measurement, and most of this section is about that difference.
+
+Aurora has no WAL receiver and no replay timestamp, so the `replication`
+collector cannot run there. The cluster reports each reader's lag through
+`aurora_replica_status()` instead. The two collectors are mutually exclusive by
+distribution and publish the same metric names, so a dashboard asks one
+question and gets an answer on either.
+
+| | |
+| --- | --- |
+| Scope | cluster |
+| Labels | none |
+| Cardinality | one or two series per server |
+| Reset | none |
+| Availability | Aurora only. On any other distribution the collector publishes `pg_scrape_collector_unsupported` with `reason="distribution"` and no `pg_scrape_collector_success`, which is the mirror of what `replication` does on Aurora. Enabled by default in this exporter. |
+| Partial failure | the collector fails as a unit |
+
+This collector publishes no metric names of its own. It fills
+`pg_replication_is_replica` and `pg_replication_lag_seconds`, which are listed
+once in the `replication` section below, because a metric belongs in this
+catalogue once however many collectors can produce it.
+
+The lag is not the same measurement `replication` makes. There the lag is the
+age of the last replayed transaction, computed by the server about itself.
+Here it is this instance's own row from `aurora_replica_status()`, and AWS
+defines that figure as the time the page cache of a reader is behind the page
+cache of the writer. The two answer the same operational question and they are
+not the same measurement, so they are not interchangeable to within a second.
+On a server in recovery whose lag the cluster does not report, the value is
+absent rather than zero.
+
+Updated 2026-12-14. An earlier wording of this section said the figure was the
+largest lag the cluster reported. That was true until the query started
+selecting this instance's row, and several sentences describing the old
+reading outlived the change.
+
+The lag published here is this instance's own. `aurora_replica_status()`
+reports every instance in the cluster, so the maximum over it is the worst lag
+anywhere, which on a multi-reader cluster lands on healthy readers and names
+the wrong one. `aurora_db_instance_identifier()` names the instance the
+session is connected to, and the query joins on it to take that instance's
+row. AWS's own example does the same join.
+
+The earlier text said narrowing would mean guessing at a function that could
+not be confirmed to exist. It is documented, and it is available from Aurora
+PostgreSQL 10.21, 11.16, 12.11 and 13.7 onwards, which covers every version
+this exporter supports. The text before that said the figure was the cluster
+maximum and left it at that. Neither is true now.
+
+This is a change from `queries-mr.yaml`, which took the maximum. On a cluster
+with one reader the two agree, which is why the inherited expression looked
+right. On a cluster with several they do not, and `docs/breaking-changes.md`
+records it.
+
+An instance that does not appear in the status table leaves the lag absent
+rather than zero, which is the same answer a reported row with a NULL lag
+gives. The writer never reaches this arm: it takes the zero branch, and that
+zero is a measurement. That is about which value is computed, not about
+permission. EXECUTE is checked on a function when the expression is
+initialised, which happens before any arm is chosen, so the privilege failure
+described at the end of this section reaches the writer too.
+
+That holds for an arm that survives planning, which this one does because
+`pg_is_in_recovery()` is volatile and cannot be folded. An arm under a
+constant condition is removed at plan time and never checked. Both measured
+on PostgreSQL 19 against a stand-in whose EXECUTE was revoked from PUBLIC:
+`CASE WHEN NOT pg_is_in_recovery() THEN 0 ELSE f() END` raised 42501 on a
+server that was not in recovery, and `CASE WHEN false THEN f() ELSE 0 END`
+returned 0 with no error.
+
+The number is still AWS's definition rather than PostgreSQL's.
+`replica_lag_in_msec` is how far the reader's page cache trails the writer's,
+not the age of the last replayed transaction. The two answer the same
+operational question and they are not the same measurement.
+
+The HELP text on both metrics comes from the `replication` collector and
+describes the ordinary PostgreSQL meaning, so on Aurora the text a dashboard
+shows is narrower than what the number is. That is the price of the two
+collectors sharing one descriptor, which is what keeps this catalogue's drift
+checks covering both.
+
+None of this has been run against a real Aurora cluster. The SQL is exercised
+against a stand-in on a stock server, which pins the text and establishes
+nothing about Aurora.
+
+A role that can see `aurora_version` but cannot execute
+`aurora_replica_status()` makes this collector fail rather than report
+unsupported, so `pg_scrape_collector_success` reads 0 for it on every scrape.
+AWS documents no privilege requirement for either function, so whether that is
+reachable on a real cluster is unknown. It is recorded here rather than
+guarded against, because guarding it would mean treating a genuine failure as
+an absent feature.
+
+One more risk belongs here by name, because it is the way this collector can
+go silent everywhere at once. Narrowing to the instance's own row assumes
+that a reader's own row carries a non-NULL `replica_lag_in_msec`. AWS does
+not document that, and it does document nulling another column for the
+connected instance: from Aurora PostgreSQL 13.9 the `last_update_timestamp`
+of the instance you are connected to is NULL. AWS's only published example of
+the join was run on a writer, where every reader column is empty anyway, so
+it says nothing about a reader. If a reader's own row nulls the lag the same
+way, `pg_replication_lag_seconds` is absent on every Aurora reader on every
+scrape rather than on none of them. The earlier cluster-wide `MAX` could not
+hit this, because it read the other rows. The first scrape against a real
+Aurora reader should be checked for the series being present before this is
+treated as settled.
+
 ## replication
 
 Whether this server is a standby, and how far behind it is.
@@ -283,13 +394,13 @@ Whether this server is a standby, and how far behind it is.
 | Labels | none |
 | Cardinality | two series per server |
 | Reset | none |
-| Availability | all versions; the lag is meaningful only on a standby and reads zero on a primary. Not available on Aurora, where the collector publishes `pg_scrape_collector_unsupported` with `reason="distribution"` and no `pg_scrape_collector_success`. Enabled by default in this exporter. |
+| Availability | all versions; the lag is meaningful only on a standby and reads zero on a primary. Not available on Aurora, where this collector publishes `pg_scrape_collector_unsupported` with `reason="distribution"` and no `pg_scrape_collector_success`, and the `aurora_replication` collector publishes these two metrics instead. Enabled by default in this exporter. |
 | Partial failure | the collector fails as a unit |
 
 | metric | type | unit | versions | what it measures |
 | --- | --- | --- | --- | --- |
 | `pg_replication_is_replica` | gauge | boolean | 15-19 | 1 on a standby, 0 on a primary, from `pg_is_in_recovery()`. |
-| `pg_replication_lag_seconds` | gauge | seconds | 15-19 | How far behind the primary this standby is, by replay timestamp. Zero on a primary and on an idle standby, which are different situations the value does not distinguish. |
+| `pg_replication_lag_seconds` | gauge | seconds | 15-19 | How far behind the primary this standby is, by replay timestamp. Zero on a primary and on an idle standby, which are different situations the value does not distinguish. On Aurora the same name carries this instance's own lag as `aurora_replica_status()` reports it, selected by joining `aurora_db_instance_identifier()` against `server_id`, measured by the cluster rather than by this server, and absent rather than zero when the cluster reports nothing for this instance. The Aurora figure is page-cache lag rather than replay age, which the `aurora_replication` section sets out. |
 
 ## replication_slot
 

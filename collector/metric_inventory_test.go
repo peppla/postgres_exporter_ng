@@ -64,19 +64,17 @@ type packageSymbols struct {
 	slices  map[string][]string
 }
 
-// readMetricInventory parses the non-test files of this package and returns
-// every metric a prometheus.NewDesc call defines.
-func readMetricInventory(dir string) ([]metricDefinition, error) {
+// parsePackageFiles parses every source file of the package in dir except the
+// tests. Reading the directory rather than using parser.ParseDir, which is
+// deprecated and which this does not need: the question is what the package
+// declares, not which build configuration selects it.
+func parsePackageFiles(dir string) (*token.FileSet, []*ast.File, error) {
 	fset := token.NewFileSet()
 	entries, err := os.ReadDir(dir)
 	if err != nil {
-		return nil, fmt.Errorf("reading %s: %w", dir, err)
+		return nil, nil, fmt.Errorf("reading %s: %w", dir, err)
 	}
 
-	// Every source file of the package except the tests. Reading the
-	// directory rather than using parser.ParseDir, which is deprecated and
-	// which this does not need: the question is which descriptors the package
-	// defines, not which build configuration selects them.
 	var files []*ast.File
 	for _, entry := range entries {
 		name := entry.Name()
@@ -85,12 +83,213 @@ func readMetricInventory(dir string) ([]metricDefinition, error) {
 		}
 		file, err := parser.ParseFile(fset, dir+"/"+name, nil, 0)
 		if err != nil {
-			return nil, fmt.Errorf("parsing %s: %w", name, err)
+			return nil, nil, fmt.Errorf("parsing %s: %w", name, err)
 		}
 		files = append(files, file)
 	}
 	if len(files) == 0 {
-		return nil, fmt.Errorf("no source files found in %s", dir)
+		return nil, nil, fmt.Errorf("no source files found in %s", dir)
+	}
+	return fset, files, nil
+}
+
+// labelFreeCollectors returns, for every collector that uses at least one
+// descriptor with no labels, the names of the series those descriptors carry.
+//
+// It is derived rather than listed, in two steps, because a hand-written list
+// goes stale silently. First every prometheus.NewDesc in the package with an
+// empty label slice. Then every file that names one of those descriptors,
+// which is not always the file that declares it: aurora_replication publishes
+// pg_replication.go's two descriptors and declares none of its own, so a check
+// that looked only at declarations would miss the collector this test was
+// written for.
+//
+// The second step looks for the descriptor's variable in the positions that
+// hand it onwards: an argument to a call, the right of an assignment or a var
+// declaration, an element of a composite literal, the value of a keyed
+// element, a returned result. It used to match one shape only, the first
+// argument of prometheus.MustNewConstMetric, which left four ways of
+// emitting the same descriptor unseen: assigning it to a local first,
+// holding it in a slice, passing it to a helper closure like the one in
+// pg_stat_walreceiver.go, and calling prometheus.NewConstMetric instead of
+// the Must form. The scope check then passed for a database-scoped collector
+// publishing a label-free series, which is the defect it exists to catch.
+//
+// Matching every mention instead was tried and gave up too much. It reported
+// a collector that only compares the variable, one that declares a descriptor
+// and never emits it, and one with an unrelated local of the same name. The
+// hand-on positions keep the four shapes above and drop the first two.
+//
+// The third is narrowed rather than dropped. Nothing here resolves an
+// identifier to the object it names, so a local variable called
+// pgReplicationLag is indistinguishable from the descriptor. A local that
+// only gets compared is quiet now, and one that reaches any of the positions
+// above still reports. That needs a local named exactly after one of seven
+// package-level descriptors, and it fails loudly when it happens.
+//
+// The keyed-element and return cases are not decoration. sharedLabelsMetric
+// is constructed as a keyed literal in pg_stat_user_tables.go, so without
+// them the derivation was blind to a shape this package already writes.
+//
+// A bare identifier sent on a channel is left out deliberately rather than
+// by omission. PostgresCollector.Describe in collector.go sends fifteen
+// descriptors on one, and describing a descriptor publishes no series, so
+// counting a send would make that function a scope failure the moment a
+// label-free descriptor joined the list. A descriptor used as a map key is
+// left out for the same kind of reason: a key position is where a descriptor
+// is looked up, not where it is handed on.
+//
+// What is left proves use rather than emission. A bare assignment such as
+// _, _ = pgX, pgY counts, so the messages say a collector uses a descriptor
+// rather than that it publishes a series.
+//
+// One shape is still invisible here: a descriptor built inside a function
+// rather than assigned to a package-level variable. readMetricInventory does
+// not see it either, so it has no Symbol to match. TestCatalogCoversEveryMetric
+// fails on that case, which is why it is left to it.
+func labelFreeCollectors(dir string) (map[string][]string, error) {
+	defs, err := readMetricInventory(dir)
+	if err != nil {
+		return nil, err
+	}
+	registered, err := readCollectorRegistrations(dir)
+	if err != nil {
+		return nil, err
+	}
+	fset, files, err := parsePackageFiles(dir)
+	if err != nil {
+		return nil, err
+	}
+
+	// The package-level variable each label-free descriptor is assigned to,
+	// and the metric name it stands for.
+	nameOf := map[string]string{}
+	for _, d := range defs {
+		if len(d.Labels) == 0 && d.Symbol != "" {
+			nameOf[d.Symbol] = d.Name
+		}
+	}
+	if len(nameOf) == 0 {
+		return nil, fmt.Errorf("no label-free descriptors found in %s", dir)
+	}
+
+	out := map[string][]string{}
+	seen := map[string]bool{}
+	var failures []string
+	for _, file := range files {
+		ast.Inspect(file, func(n ast.Node) bool {
+			// The positions that hand a descriptor onwards: an argument to a
+			// call, the right of an assignment or a var declaration, an
+			// element of a composite literal. A descriptor reaches a
+			// MustNewConstMetric through one of these however many steps it
+			// takes to get there.
+			var handedOn []ast.Expr
+			switch node := n.(type) {
+			case *ast.CallExpr:
+				handedOn = node.Args
+			case *ast.AssignStmt:
+				handedOn = node.Rhs
+			case *ast.ValueSpec:
+				handedOn = node.Values
+			case *ast.CompositeLit:
+				handedOn = node.Elts
+			case *ast.KeyValueExpr:
+				handedOn = []ast.Expr{node.Value}
+			case *ast.ReturnStmt:
+				handedOn = node.Results
+			default:
+				return true
+			}
+
+			for _, expr := range handedOn {
+				ident, ok := expr.(*ast.Ident)
+				if !ok {
+					continue
+				}
+				metric, ok := nameOf[ident.Name]
+				if !ok {
+					continue
+				}
+				pos := fset.Position(ident.Pos())
+				path := trimDir(pos.Filename)
+				collector, ok := registered[path]
+				if !ok {
+					failures = append(failures,
+						fmt.Sprintf("%s:%d passes on the label-free descriptor for %s and the file registers no collector, so its scope cannot be checked",
+							path, pos.Line, metric))
+					continue
+				}
+				if key := collector + "/" + metric; !seen[key] {
+					seen[key] = true
+					out[collector] = append(out[collector], metric)
+				}
+			}
+			return true
+		})
+	}
+	if len(failures) > 0 {
+		return nil, fmt.Errorf("reading label-free emitters:\n%s", strings.Join(failures, "\n"))
+	}
+	for _, metrics := range out {
+		sort.Strings(metrics)
+	}
+	return out, nil
+}
+
+// readCollectorRegistrations returns the collector name each source file
+// registers, keyed by file name. Every collector file calls registerCollector
+// once from its init, which is what makes a descriptor's file enough to say
+// which collector publishes it.
+func readCollectorRegistrations(dir string) (map[string]string, error) {
+	fset, files, err := parsePackageFiles(dir)
+	if err != nil {
+		return nil, err
+	}
+	symbols := collectSymbols(files)
+
+	out := map[string]string{}
+	var failures []string
+	for _, file := range files {
+		ast.Inspect(file, func(n ast.Node) bool {
+			call, ok := n.(*ast.CallExpr)
+			if !ok {
+				return true
+			}
+			ident, ok := call.Fun.(*ast.Ident)
+			if !ok || ident.Name != "registerCollector" || len(call.Args) == 0 {
+				return true
+			}
+			pos := fset.Position(call.Pos())
+			path := trimDir(pos.Filename)
+			name, err := resolveName(call.Args[0], symbols)
+			if err != nil {
+				failures = append(failures, fmt.Sprintf("%s:%d: %s", path, pos.Line, err))
+				return true
+			}
+			if previous, seen := out[path]; seen {
+				failures = append(failures,
+					fmt.Sprintf("%s registers both %s and %s, so a descriptor in it no longer names one collector", path, previous, name))
+				return true
+			}
+			out[path] = name
+			return true
+		})
+	}
+	if len(failures) > 0 {
+		return nil, fmt.Errorf("reading collector registrations:\n%s", strings.Join(failures, "\n"))
+	}
+	if len(out) == 0 {
+		return nil, fmt.Errorf("no registerCollector calls found in %s", dir)
+	}
+	return out, nil
+}
+
+// readMetricInventory parses the non-test files of this package and returns
+// every metric a prometheus.NewDesc call defines.
+func readMetricInventory(dir string) ([]metricDefinition, error) {
+	fset, files, err := parsePackageFiles(dir)
+	if err != nil {
+		return nil, err
 	}
 
 	symbols := collectSymbols(files)

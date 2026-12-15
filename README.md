@@ -304,11 +304,24 @@ This will build the docker image as `prometheuscommunity/postgres_exporter:${bra
   Show context-sensitive help (also try --help-long and --help-man).
 
 
+* `[no-]collector.aurora_replication`
+  Enable the `aurora_replication` collector (default: enabled). It runs only on
+  Amazon Aurora. On any other server it reports itself unsupported, which costs
+  two series per scrape, `pg_scrape_collector_unsupported` and the
+  `pg_scrape_collector_duration_seconds` every collector reports. Off Aurora it
+  costs no query of its own, because the distribution is detected once per
+  server and the `replication` collector asks the same question. On Aurora it
+  runs one query per scrape.
+
 * `[no-]collector.database`
   Enable the `database` collector (default: enabled).
 
+* `[no-]collector.extensions`
+  Enable the `extensions` collector (default: enabled). Runs once per selected
+  database.
+
 * `[no-]collector.database_wraparound`
-  Enable the `database_wraparound` collector (default: disabled).
+  Enable the `database_wraparound` collector (default: enabled).
 
 * `[no-]collector.locks`
   Enable the `locks` collector (default: enabled).
@@ -317,7 +330,11 @@ This will build the docker image as `prometheuscommunity/postgres_exporter:${bra
   Enable the `long_running_transactions` collector (default: disabled).
 
 * `[no-]collector.postmaster`
-   Enable the `postmaster` collector (default: disabled).
+  Enable the `postmaster` collector (default: enabled).
+
+* `[no-]collector.publication`
+  Enable the `publication` collector (default: enabled). Runs once per selected
+  database.
 
 * `[no-]collector.process_idle`
   Enable the `process_idle` collector (default: disabled).
@@ -331,14 +348,26 @@ This will build the docker image as `prometheuscommunity/postgres_exporter:${bra
 * `[no-]collector.stat_activity_autovacuum`
   Enable the `stat_activity_autovacuum` collector (default: disabled).
 
+* `[no-]collector.stat_activity_walsender`
+  Enable the `stat_activity_walsender` collector (default: enabled).
+
 * `[no-]collector.stat_bgwriter`
   Enable the `stat_bgwriter` collector (default: enabled).
 
 * `[no-]collector.stat_database`
   Enable the `stat_database` collector (default: enabled).
 
+* `[no-]collector.stat_io`
+  Enable the `stat_io` collector (default: disabled).
+
+* `[no-]collector.stat_replication`
+  Enable the `stat_replication` collector (default: enabled).
+
 * `[no-]collector.stat_statements`
   Enable the `stat_statements` collector (default: disabled).
+
+* `[no-]collector.stat_subscription`
+  Enable the `stat_subscription` collector (default: enabled).
 
 * `[no-]collector.stat_user_indexes`
   Enable the `stat_user_indexes` collector (default: enabled).
@@ -347,7 +376,7 @@ This will build the docker image as `prometheuscommunity/postgres_exporter:${bra
   Enable the `stat_user_tables` collector (default: enabled).
 
 * `[no-]collector.stat_wal_receiver`
-  Enable the `stat_wal_receiver` collector (default: disabled).
+  Enable the `stat_wal_receiver` collector (default: enabled).
 
 * `[no-]collector.statio_user_indexes`
   Enable the `statio_user_indexes` collector (default: disabled).
@@ -356,10 +385,7 @@ This will build the docker image as `prometheuscommunity/postgres_exporter:${bra
   Enable the `statio_user_tables` collector (default: enabled).
 
 * `[no-]collector.wal`
-  Enable the `wal` collector (default: enabled).
-
-* `[no-]collector.xlog_location`
-  Enable the `xlog_location` collector (default: disabled).
+  Enable the `wal` collector (default: disabled).
 
 * `config.file`
   Set the config file path. Default is `postgres_exporter.yml`

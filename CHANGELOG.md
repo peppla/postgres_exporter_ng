@@ -1,5 +1,27 @@
 ## [Unreleased]
 
+* [FEATURE] An `aurora_replication` collector publishes
+  `pg_replication_lag_seconds` and `pg_replication_is_replica` on Amazon
+  Aurora. The lag comes from `aurora_replica_status()` and the replica flag
+  from `pg_is_in_recovery()`. The `replication` collector cannot run there, so
+  an Aurora server published no replication lag at all once the shipped query
+  files went. `pg_replication_is_replica` is new on Aurora, where the query
+  file published only the lag. The two collectors are mutually exclusive by
+  distribution and use the same metric names, so a dashboard asks one question
+  on either. The measurement underneath differs and `docs/metric-catalog.md`
+  says how. The lag is the connected instance's own, selected by joining
+  `aurora_db_instance_identifier()` against `server_id`. `queries-mr.yaml`
+  took the maximum across the cluster, which published the worst lag anywhere
+  on every reader. On a single-reader cluster the two agree. On a larger one
+  anybody alerting on Aurora reader lag was being told about a different
+  instance, and will now see each reader report itself.
+* [CHANGE] Because `aurora_replication` is enabled by default and reports
+  unsupported off Aurora, every non-Aurora server now publishes
+  `pg_scrape_collector_unsupported{collector="aurora_replication",reason="distribution"}`
+  on every scrape, and the `pg_scrape_collector_duration_seconds` that every
+  collector reports, so two series in all. Nothing breaks. A dashboard built
+  on `pg_scrape_collector_unsupported` sees one permanent hit it did not see
+  before, and `--no-collector.aurora_replication` removes it.
 * [BUGFIX] `pg_stat_wal_receiver_replay_backlog_bytes` no longer reports a
   standby as fully caught up when it cannot read the flushed position.
   `GREATEST` ignores a NULL argument rather than returning NULL, so the clamp
