@@ -18,7 +18,6 @@
   `db1,db2`, as one label value. Anything selecting on `upstream_host` on
   such a standby matched nothing before and matches the host now, which
   changes series identity for those samples.
-
 * [CHANGE] The three `state` values have defaults now: 64 collection profiles,
   256 probe connections, and an idle window of 24 hours. The section had none
   before, so an exporter without one refused nothing and released nothing, and
