@@ -31,17 +31,25 @@ const readmePath = "../README.md"
 //
 //   - `[no-]collector.locks`
 //     Enable the `locks` collector (default: enabled).
+//
+// The collector name is captured twice, from the flag and from the sentence,
+// so that the two can be compared. RE2 has no backreference, so the entry
+// naming a different collector than its flag is caught in the loop below
+// rather than by the pattern refusing to match.
 var readmeCollectorEntry = regexp.MustCompile(
-	"(?s)`\\[no-\\]collector\\.([a-z0-9_]+)`\\s*\\n\\s*Enable the `[a-z0-9_]+` collector \\(default: (enabled|disabled)\\)")
+	"(?s)`\\[no-\\]collector\\.([a-z0-9_]+)`\\s*\\n\\s*Enable the `([a-z0-9_]+)` collector \\(default: (enabled|disabled)\\)")
 
 // TestReadmeDocumentsEveryCollector holds the README's flag list to the
 // collectors that exist.
 //
 // The catalogue has TestCatalogRecordsWhetherACollectorRunsByDefault. The
 // README had nothing, and it had drifted: six collectors were missing, one
-// flag was listed for a collector that is not registered, and three defaults
-// were stated backwards. The list is what an operator reads before deciding
-// what to turn off, so a wrong default there is a wrong decision.
+// flag was listed for a collector that is not registered, and four defaults
+// were stated backwards: database_wraparound, postmaster and
+// stat_wal_receiver all ship enabled and were listed as disabled, and wal
+// ships disabled and was listed as enabled. The list is what an operator
+// reads before deciding what to turn off, so a wrong default there is a wrong
+// decision.
 func TestReadmeDocumentsEveryCollector(t *testing.T) {
 	content, err := os.ReadFile(readmePath)
 	if err != nil {
@@ -53,7 +61,10 @@ func TestReadmeDocumentsEveryCollector(t *testing.T) {
 		if _, repeated := documented[m[1]]; repeated {
 			t.Errorf("%s is listed twice in the README", m[1])
 		}
-		documented[m[1]] = m[2] == "enabled"
+		if m[1] != m[2] {
+			t.Errorf("the README entry for --[no-]collector.%s describes the %s collector, so one of the two names is wrong", m[1], m[2])
+		}
+		documented[m[1]] = m[3] == "enabled"
 	}
 	if len(documented) == 0 {
 		t.Fatal("no collector flags were found in the README, so this test proves nothing. The entry format has changed and this regex with it")

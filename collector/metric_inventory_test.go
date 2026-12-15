@@ -98,11 +98,26 @@ func parsePackageFiles(dir string) (*token.FileSet, []*ast.File, error) {
 //
 // It is derived rather than listed, in two steps, because a hand-written list
 // goes stale silently. First every prometheus.NewDesc in the package with an
-// empty label slice. Then every file that emits one of those descriptors,
+// empty label slice. Then every file that names one of those descriptors,
 // which is not always the file that declares it: aurora_replication publishes
 // pg_replication.go's two descriptors and declares none of its own, so a check
 // that looked only at declarations would miss the collector this test was
 // written for.
+//
+// The second step counts any mention of the descriptor's variable, not only
+// its appearance as the first argument of prometheus.MustNewConstMetric. It
+// used to match that one shape, which left four ways of emitting the same
+// descriptor unseen: assigning it to a local first, holding it in a slice,
+// passing it to a helper closure like the one in pg_stat_walreceiver.go, and
+// calling prometheus.NewConstMetric instead of the Must form. The scope check
+// then passed for a database-scoped collector publishing a label-free series,
+// which is the defect it exists to catch. A mention is a coarser signal and
+// can over-report, which fails loudly and is the safe direction.
+//
+// One shape is still invisible here: a descriptor built inside a function
+// rather than assigned to a package-level variable. readMetricInventory does
+// not see it either, so it has no Symbol to match. TestCatalogCoversEveryMetric
+// fails on that case, which is why it is left to it.
 func labelFreeCollectors(dir string) (map[string][]string, error) {
 	defs, err := readMetricInventory(dir)
 	if err != nil {
@@ -134,11 +149,7 @@ func labelFreeCollectors(dir string) (map[string][]string, error) {
 	var failures []string
 	for _, file := range files {
 		ast.Inspect(file, func(n ast.Node) bool {
-			call, ok := n.(*ast.CallExpr)
-			if !ok || !isSelector(call.Fun, "prometheus", "MustNewConstMetric") || len(call.Args) == 0 {
-				return true
-			}
-			ident, ok := call.Args[0].(*ast.Ident)
+			ident, ok := n.(*ast.Ident)
 			if !ok {
 				return true
 			}
@@ -146,12 +157,12 @@ func labelFreeCollectors(dir string) (map[string][]string, error) {
 			if !ok {
 				return true
 			}
-			pos := fset.Position(call.Pos())
+			pos := fset.Position(ident.Pos())
 			path := trimDir(pos.Filename)
 			collector, ok := registered[path]
 			if !ok {
 				failures = append(failures,
-					fmt.Sprintf("%s:%d emits the label-free metric %s and the file registers no collector, so its scope cannot be checked",
+					fmt.Sprintf("%s:%d names the label-free descriptor for %s and the file registers no collector, so its scope cannot be checked",
 						path, pos.Line, metric))
 				return true
 			}

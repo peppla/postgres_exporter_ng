@@ -104,7 +104,7 @@ func TestAuroraReplicationPublishesTheReaderLag(t *testing.T) {
 }
 
 // TestAuroraReplicationLagIsAbsentRatherThanZero is the reason this collector
-// does not reuse the retired query file's expression.
+// does not reuse the expression in queries-mr.yaml.
 //
 // That file wrapped the lag in COALESCE(..., 0), so a reader whose lag the
 // cluster did not report was published as fully caught up. Zero is a claim.
@@ -160,11 +160,29 @@ func TestAConfirmedNonAuroraReportsUnsupported(t *testing.T) {
 	mock.ExpectQuery("aurora_version").
 		WillReturnRows(sqlmock.NewRows([]string{"exists"}).AddRow(false))
 
-	ch, wait := drainMetrics()
+	// Collected rather than drained. pg_scrape_collector_unsupported's help
+	// says a collector reporting unsupported publishes no measurement series
+	// either, and a collector that published some and then returned
+	// Unsupported would pass a test that threw them away.
+	ch := make(chan prometheus.Metric, 256)
+	drained := make(chan struct{})
+	var published []string
+	go func() {
+		defer close(drained)
+		for m := range ch {
+			published = append(published, descName(m))
+		}
+	}()
+
 	inst := &instance{db: db, dsn: unseenHost("plain-postgres-for-aurora-collector")}
 	collector := PGAuroraReplicationCollector{}
 	err = collector.Update(context.Background(), inst, ch)
-	wait()
+	close(ch)
+	<-drained
+
+	if len(published) != 0 {
+		t.Errorf("the collector reported unsupported and published %v, want no measurement series", published)
+	}
 
 	reason, ok := unsupportedReason(err)
 	if !ok {
@@ -198,9 +216,10 @@ func TestLabelFreeCollectorsAreClusterScoped(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// Reachable: the derivation returns an error rather than an empty map
-	// when it finds no descriptors, so an empty map here means the package
-	// genuinely has no label-free series and this test has nothing to say.
+	// Reachable: the derivation returns an error when the package declares no
+	// label-free descriptor at all, so an empty map here means it declares one
+	// and no file names it. That is a dead descriptor rather than a scope
+	// problem, and this test has nothing to say about it.
 	if len(labelFree) == 0 {
 		t.Fatal("no label-free collectors were found, so this test proves nothing")
 	}

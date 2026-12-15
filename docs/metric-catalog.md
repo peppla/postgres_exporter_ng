@@ -275,8 +275,9 @@ How long sessions have been idle.
 
 ## aurora_replication
 
-The same two measurements as `replication`, on Aurora, where they come from
-somewhere else.
+The same two metric names as `replication`, on Aurora, carrying answers to
+the same operational question from a different source. The lag is not the
+same measurement, and most of this section is about that difference.
 
 Aurora has no WAL receiver and no replay timestamp, so the `replication`
 collector cannot run there. The cluster reports each reader's lag through
@@ -307,7 +308,7 @@ not the same measurement, so they are not interchangeable to within a second.
 On a server in recovery whose lag the cluster does not report, the value is
 absent rather than zero.
 
-Updated 2026-12-14, three times in one day. The sentence above said the figure
+Updated 2026-12-14. The sentence above said the figure
 was the largest lag the cluster reported, which was true until the query
 started selecting this instance's row and was then left behind twice while the
 paragraphs around it were corrected.
@@ -333,7 +334,12 @@ records it.
 An instance that does not appear in the status table leaves the lag absent
 rather than zero, which is the same answer a reported row with a NULL lag
 gives. The writer never reaches this arm: it takes the zero branch, and that
-zero is a measurement.
+zero is a measurement. That is about which value is computed, not about
+permission. PostgreSQL checks EXECUTE on every function named in the
+statement when the expression is initialised, before any arm is chosen, so
+the privilege failure described at the end of this section reaches the writer
+too. Measured on PostgreSQL 19 against a stand-in whose EXECUTE was revoked
+from PUBLIC: the query raised 42501 on a server that was not in recovery.
 
 The number is still AWS's definition rather than PostgreSQL's.
 `replica_lag_in_msec` is how far the reader's page cache trails the writer's,
@@ -357,6 +363,20 @@ AWS documents no privilege requirement for either function, so whether that is
 reachable on a real cluster is unknown. It is recorded here rather than
 guarded against, because guarding it would mean treating a genuine failure as
 an absent feature.
+
+One more risk belongs here by name, because it is the way this collector can
+go silent everywhere at once. Narrowing to the instance's own row assumes
+that a reader's own row carries a non-NULL `replica_lag_in_msec`. AWS does
+not document that, and it does document nulling another column for the
+connected instance: from Aurora PostgreSQL 13.9 the `last_update_timestamp`
+of the instance you are connected to is NULL. AWS's only published example of
+the join was run on a writer, where every reader column is empty anyway, so
+it says nothing about a reader. If a reader's own row nulls the lag the same
+way, `pg_replication_lag_seconds` is absent on every Aurora reader on every
+scrape rather than on none of them. The earlier cluster-wide `MAX` could not
+hit this, because it read the other rows. The first scrape against a real
+Aurora reader should be checked for the series being present before this is
+treated as settled.
 
 ## replication
 

@@ -448,10 +448,15 @@ one series each, because those collectors already reported a duration and only
 swapped success for unsupported. This is a new collector, so it brings its
 duration series with it.
 
-It is cluster-scoped, so it is not counted in the database coverage numbers
-described in the paragraph below, which is about the three database-scoped
-collectors above. `pg_collector_databases_unsupported` does not move because
-of it.
+It is cluster-scoped, so it runs once per server and
+`pg_collector_databases_unsupported` does not move because of it. That gauge
+counts databases a database-scoped collector could not read, and a
+cluster-scoped collector never reaches it.
+
+Corrected 2026-12-15. This said the paragraph below is about the three
+database-scoped collectors above. All three of those are cluster-scoped as
+well, so the contrast was false in both directions. Nothing about them
+belongs in the database coverage numbers either.
 
 Nothing stops working. If you built a panel or an alert on
 `pg_scrape_collector_unsupported` after the change above, it now has a

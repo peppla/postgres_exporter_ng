@@ -40,7 +40,8 @@ import (
 //
 // The two are mutually exclusive by distribution and publish the same metric
 // names, so a dashboard asks one question and gets an answer on both. That
-// matches what the retired query file did: it published pg_replication_lag on
+// matches what queries-mr.yaml does, a file that still ships: it publishes
+// pg_replication_lag on
 // both, choosing between a standard query and an Aurora one.
 const auroraReplicationCollectorName = "aurora_replication"
 
@@ -99,7 +100,7 @@ var (
 	// trails the writer's, not the age of the last replayed transaction.
 	// docs/metric-catalog.md carries that.
 	//
-	// The retired query file wrapped this in COALESCE(..., 0), which reported
+	// queries-mr.yaml wraps this in COALESCE(..., 0), which reports
 	// a reader as fully caught up whenever the cluster had nothing to say. No
 	// clamp and no COALESCE here: a lag the cluster does not report is absent,
 	// and absent is not zero. The writer branch is a real zero, because a

@@ -308,9 +308,10 @@ This will build the docker image as `prometheuscommunity/postgres_exporter:${bra
   Enable the `aurora_replication` collector (default: enabled). It runs only on
   Amazon Aurora. On any other server it reports itself unsupported, which costs
   two series per scrape, `pg_scrape_collector_unsupported` and the
-  `pg_scrape_collector_duration_seconds` every collector reports. It costs no
-  query of its own: the distribution is detected once per server and the
-  `replication` collector asks the same question.
+  `pg_scrape_collector_duration_seconds` every collector reports. Off Aurora it
+  costs no query of its own, because the distribution is detected once per
+  server and the `replication` collector asks the same question. On Aurora it
+  runs one query per scrape.
 
 * `[no-]collector.database`
   Enable the `database` collector (default: enabled).
