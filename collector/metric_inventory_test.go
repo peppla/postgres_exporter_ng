@@ -107,9 +107,9 @@ func parsePackageFiles(dir string) (*token.FileSet, []*ast.File, error) {
 // The second step looks for the descriptor's variable in the positions that
 // hand it onwards: an argument to a call, the right of an assignment or a var
 // declaration, an element of a composite literal, the value of a keyed
-// element, a returned result. It used to match one shape
-// only, the first argument of prometheus.MustNewConstMetric, which left four
-// ways of emitting the same descriptor unseen: assigning it to a local first,
+// element, a returned result. It used to match one shape only, the first
+// argument of prometheus.MustNewConstMetric, which left four ways of
+// emitting the same descriptor unseen: assigning it to a local first,
 // holding it in a slice, passing it to a helper closure like the one in
 // pg_stat_walreceiver.go, and calling prometheus.NewConstMetric instead of
 // the Must form. The scope check then passed for a database-scoped collector
@@ -123,13 +123,21 @@ func parsePackageFiles(dir string) (*token.FileSet, []*ast.File, error) {
 // The third is narrowed rather than dropped. Nothing here resolves an
 // identifier to the object it names, so a local variable called
 // pgReplicationLag is indistinguishable from the descriptor. A local that
-// only gets compared is quiet now, and one that is passed to a call or
-// assigned onwards still reports. That needs a local named exactly after one
-// of seven package-level descriptors, and it fails loudly when it happens.
+// only gets compared is quiet now, and one that reaches any of the positions
+// above still reports. That needs a local named exactly after one of seven
+// package-level descriptors, and it fails loudly when it happens.
 //
 // The keyed-element and return cases are not decoration. sharedLabelsMetric
 // is constructed as a keyed literal in pg_stat_user_tables.go, so without
 // them the derivation was blind to a shape this package already writes.
+//
+// A bare identifier sent on a channel is left out deliberately rather than
+// by omission. PostgresCollector.Describe in collector.go sends fifteen
+// descriptors on one, and describing a descriptor publishes no series, so
+// counting a send would make that function a scope failure the moment a
+// label-free descriptor joined the list. A descriptor used as a map key is
+// left out for the same kind of reason: a key position is where a descriptor
+// is looked up, not where it is handed on.
 //
 // What is left proves use rather than emission. A bare assignment such as
 // _, _ = pgX, pgY counts, so the messages say a collector uses a descriptor
