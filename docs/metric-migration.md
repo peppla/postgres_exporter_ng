@@ -182,7 +182,7 @@ to get `pg_custom_publication_*` for `postgres` and now gets nothing for it.
 
 Five of the six were covered by collectors written for this.
 
-Updated 2026-12-12. The sixth is settled too, which leaves nothing in front of
+Updated 2026-12-12. The sixth is settled too, which left nothing in front of
 retiring the file. The `stat_wal_receiver` collector now differences the
 positions rather than only publishing them, as
 `pg_stat_wal_receiver_replay_backlog_bytes`.
@@ -199,16 +199,18 @@ and the standby 51514936 bytes behind it stayed under 0.002 seconds across all
 directions, and `latest_end_time` is already published for anyone who wants to
 compute an age.
 
-Retiring the file is a removal and needs its own decision. What is no longer
-true is that coverage is what holds it.
+Retiring the file was a removal and needed its own decision. It was taken on
+2026-12-12 and the file is gone, which is what this heading records. The
+sentences above are kept as they were written, when the decision was still
+ahead.
 
 `stat_wal_receiver` and `postmaster` shipped disabled and are enabled now. A
 replacement that is off is not a replacement.
 
-`pg_custom_stat_subscription_received_lsn` has never published a usable
-position. The file selects `received_lsn` without converting it, and a `pg_lsn`
-reaches the query engine as the string `0/1FDF5FA0`, which it cannot parse into
-a number, so every real position is dropped with one line at info level.
+`pg_custom_stat_subscription_received_lsn` never published a usable position.
+The file selected `received_lsn` without converting it, and a `pg_lsn` reaches
+the query engine as the string `0/1FDF5FA0`, which it cannot parse into a
+number, so every real position was dropped with one line at info level.
 Measured against PostgreSQL 18 rather than read off the code.
 
 The family does reach the wire, though, in one case: a NULL received position
