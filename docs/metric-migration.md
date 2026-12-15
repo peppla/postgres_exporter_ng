@@ -186,8 +186,9 @@ compute an age.
 
 Retiring the file was a removal and needed its own decision. It was taken on
 2026-12-12 and the file is gone, which is what this heading records. The
-sentences above are kept as they were written, when the decision was still
-ahead.
+sentences above were written while the decision was still ahead, and they are
+left standing rather than rewritten, with their tense corrected where it
+claimed the removal had not happened yet.
 
 `stat_wal_receiver` and `postmaster` shipped disabled and are enabled now. A
 replacement that is off is not a replacement.
