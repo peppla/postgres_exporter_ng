@@ -68,3 +68,49 @@ func TestPgReplicationCollector(t *testing.T) {
 		t.Errorf("there were unfulfilled exceptions: %s", err)
 	}
 }
+
+// A standby that has replayed no transaction has no lag to report. The
+// collector published zero there, which reads as fully caught up, because
+// GREATEST(0, now() - NULL) is 0 rather than NULL. The query answers NULL now
+// and the sample is left out, while is_replica still says what the server is.
+func TestAStandbyWithNoReplayTimeLeavesTheLagOut(t *testing.T) {
+	db, mock, err := sqlmock.New()
+	if err != nil {
+		t.Fatalf("Error opening a stub db connection: %s", err)
+	}
+	defer db.Close()
+
+	mock.ExpectQuery("aurora_version").
+		WillReturnRows(sqlmock.NewRows([]string{"exists"}).AddRow(false))
+
+	inst := &instance{db: db, dsn: unseenHost("replication-absent-lag")}
+
+	mock.ExpectQuery(sanitizeQuery(pgReplicationQuery)).
+		WillReturnRows(sqlmock.NewRows([]string{"lag", "is_replica"}).AddRow(nil, 1))
+
+	ch := make(chan prometheus.Metric)
+	go func() {
+		defer close(ch)
+		c := PGReplicationCollector{}
+		if err := c.Update(context.Background(), inst, ch); err != nil {
+			t.Errorf("Error calling PGReplicationCollector.Update: %s", err)
+		}
+	}()
+
+	var published []string
+	var isReplica float64
+	for m := range ch {
+		published = append(published, descName(m))
+		isReplica = readMetric(m).value
+	}
+
+	if len(published) != 1 || published[0] != "pg_replication_is_replica" {
+		t.Errorf("a NULL lag published %v, want pg_replication_is_replica alone", published)
+	}
+	if isReplica != 1 {
+		t.Errorf("is_replica is %v, want 1", isReplica)
+	}
+	if err := mock.ExpectationsWereMet(); err != nil {
+		t.Errorf("there were unfulfilled exceptions: %s", err)
+	}
+}

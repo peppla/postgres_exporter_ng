@@ -134,6 +134,10 @@ func TestPgReplicationSlotCollectorActiveNil(t *testing.T) {
 		}
 	}()
 
+	// Three, not four. A NULL active used to be published as 0, which is the
+	// value the server sends for a slot it knows to be inactive, so the two
+	// answers were the same series with the same number. The slot_is_active
+	// sample is left out instead.
 	expected := []MetricResult{
 		{labels: labelMap{"slot_name": "test_slot", "plugin": "test_decoding", "slot_type": "physical"}, value: 6, metricType: dto.MetricType_GAUGE},
 		{labels: labelMap{"slot_name": "test_slot", "plugin": "test_decoding", "slot_type": "physical"}, value: 4, metricType: dto.MetricType_GAUGE},
@@ -141,7 +145,6 @@ func TestPgReplicationSlotCollectorActiveNil(t *testing.T) {
 		// too. That is the slot holding log nothing will confirm, which is
 		// the case worth seeing.
 		{labels: labelMap{"slot_name": "test_slot", "plugin": "test_decoding", "slot_type": "physical"}, value: 12, metricType: dto.MetricType_GAUGE},
-		{labels: labelMap{"slot_name": "test_slot", "plugin": "test_decoding", "slot_type": "physical"}, value: 0, metricType: dto.MetricType_GAUGE},
 	}
 
 	convey.Convey("Metrics comparison", t, func() {
@@ -150,6 +153,9 @@ func TestPgReplicationSlotCollectorActiveNil(t *testing.T) {
 			convey.So(expect, convey.ShouldResemble, m)
 		}
 	})
+	if extra, open := <-ch; open {
+		t.Errorf("a NULL active published %s, want the sample left out", extra.Desc())
+	}
 	if err := mock.ExpectationsWereMet(); err != nil {
 		t.Errorf("there were unfulfilled exceptions: %s", err)
 	}
@@ -179,14 +185,13 @@ func TestPgReplicationSlotCollectorTestNilValues(t *testing.T) {
 		}
 	}()
 
-	// Two, not four. A row of NULLs has no confirmed flush position and no
-	// restart position, and a position that does not exist is left out rather
-	// than published as zero: zero is a real position, the start of the log.
-	// What remains is the server's current position, which does not come from
-	// the slot, and whether the slot is active, which is never NULL in
-	// practice and reads as false when it is.
+	// One, not four. Every position in this row is NULL, and a position that
+	// does not exist is left out rather than published as zero, because zero
+	// is a real position, the start of the log. That now includes the
+	// server's current position, which is NULL on a standby in archive
+	// recovery. What remains is whether the slot is active, which the server
+	// did answer.
 	expected := []MetricResult{
-		{labels: labelMap{"slot_name": "unknown", "plugin": "unknown", "slot_type": "unknown"}, value: 0, metricType: dto.MetricType_GAUGE},
 		{labels: labelMap{"slot_name": "unknown", "plugin": "unknown", "slot_type": "unknown"}, value: 1, metricType: dto.MetricType_GAUGE},
 	}
 

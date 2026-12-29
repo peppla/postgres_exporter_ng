@@ -505,6 +505,33 @@ paragraph describes is real and applies to database-scoped collectors.
 
 The custom-query engine is unchanged.
 
+## Zero stops standing in for an unknown value, 2026-12-29
+
+Four places published the number 0 where the server had given no answer. Each
+row below now leaves the sample out instead. No metric is removed and no name
+or label changes, so a series that had a real measurement before still has
+one.
+
+| metric | when it is now absent | what it published before |
+| --- | --- | --- |
+| `pg_replication_lag_seconds` | on a standby that has replayed no transaction yet, which includes a standby in archive recovery that has replayed nothing | 0, the same number a caught-up standby publishes |
+| `pg_replication_slot_slot_current_wal_lsn` | on a standby in archive recovery, where the server reports no received position | 0, the start of the log, so the distance from a slot's restart position came out hugely negative |
+| `pg_replication_slot_slot_is_active` | where the server did not answer, which the documentation says does not happen | 0, the same number an inactive slot gets |
+| `pg_stat_user_tables_last_vacuum`, `_last_autovacuum`, `_last_analyze`, `_last_autoanalyze` | on a table the operation has never run on | the Unix epoch, dating the vacuum to the first of January 1970 |
+
+The lag case came from `GREATEST`, which ignores a NULL argument rather than
+returning one, so `GREATEST(0, now() - NULL)` was 0 rather than NULL. The
+vacuum times came from `COALESCE(..., '1970-01-01Z')` in the query.
+
+What to change. An alert of the form `time() - pg_stat_user_tables_last_vacuum
+> threshold` used to fire for a table that had never been vacuumed, because
+1970 is far in the past. It now matches nothing for that table. The same
+tables have `pg_stat_user_tables_vacuum_count` at 0, which is the direct way
+to ask the question, and `absent()` or `unless` covers the rest. An alert on
+`pg_replication_lag_seconds` is unaffected unless it was relying on the metric
+to be present on a standby that has replayed nothing, where it was reading 0
+and reporting health that had not been measured.
+
 ## Where each of these lands
 
 Everything above is merged to `main` except where an entry says otherwise.

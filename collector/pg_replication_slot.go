@@ -110,10 +110,6 @@ func (PGReplicationSlotCollector) Update(ctx context.Context, instance *instance
 			return err
 		}
 
-		isActiveValue := 0.0
-		if isActive.Valid && isActive.Bool {
-			isActiveValue = 1.0
-		}
 		slotNameLabel := "unknown"
 		if slotName.Valid {
 			slotNameLabel = slotName.String
@@ -127,14 +123,18 @@ func (PGReplicationSlotCollector) Update(ctx context.Context, instance *instance
 			slotTypeLabel = slotType.String
 		}
 
-		var walLSNMetric float64
+		// Omitted where the server has no current position to report. On a
+		// standby in archive recovery pg_last_wal_receive_lsn() is NULL,
+		// because nothing is being received. A zero was published there, and
+		// since the operator reads this metric by subtracting the slot's
+		// restart position from it, the answer came out hugely negative
+		// rather than missing.
 		if walLSN.Valid {
-			walLSNMetric = walLSN.Float64
+			ch <- prometheus.MustNewConstMetric(
+				pgReplicationSlotCurrentWalDesc,
+				prometheus.GaugeValue, walLSN.Float64, slotNameLabel, pluginLabel, slotTypeLabel,
+			)
 		}
-		ch <- prometheus.MustNewConstMetric(
-			pgReplicationSlotCurrentWalDesc,
-			prometheus.GaugeValue, walLSNMetric, slotNameLabel, pluginLabel, slotTypeLabel,
-		)
 
 		// Published whether or not the slot is active. An inactive slot is
 		// exactly the case where this matters, because it is still holding log
@@ -166,10 +166,22 @@ func (PGReplicationSlotCollector) Update(ctx context.Context, instance *instance
 				prometheus.GaugeValue, flushLSN.Float64, slotNameLabel, pluginLabel, slotTypeLabel,
 			)
 		}
-		ch <- prometheus.MustNewConstMetric(
-			pgReplicationSlotIsActiveDesc,
-			prometheus.GaugeValue, isActiveValue, slotNameLabel, pluginLabel, slotTypeLabel,
-		)
+		// Omitted where the server did not say. pg_replication_slots.active
+		// is documented as always having a value, so this is the case that
+		// should not arise rather than one seen on a server. It is written
+		// this way because the alternative, a zero, is indistinguishable from
+		// the server reporting an inactive slot, and an inactive slot is the
+		// state an operator acts on.
+		if isActive.Valid {
+			isActiveValue := 0.0
+			if isActive.Bool {
+				isActiveValue = 1.0
+			}
+			ch <- prometheus.MustNewConstMetric(
+				pgReplicationSlotIsActiveDesc,
+				prometheus.GaugeValue, isActiveValue, slotNameLabel, pluginLabel, slotTypeLabel,
+			)
+		}
 	}
 	return rows.Err()
 }

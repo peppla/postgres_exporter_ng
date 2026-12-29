@@ -344,10 +344,10 @@ func statUserTablesQuery(version semver.Version) string {
 			pg_stat_get_dead_tuples(c.oid) as n_dead_tup,
 			pg_stat_get_mod_since_analyze(c.oid) as n_mod_since_analyze,
 			pg_stat_get_ins_since_vacuum(c.oid) as n_ins_since_vacuum,
-			COALESCE(pg_stat_get_last_vacuum_time(c.oid), '1970-01-01Z') as last_vacuum,
-			COALESCE(pg_stat_get_last_autovacuum_time(c.oid), '1970-01-01Z') as last_autovacuum,
-			COALESCE(pg_stat_get_last_analyze_time(c.oid), '1970-01-01Z') as last_analyze,
-			COALESCE(pg_stat_get_last_autoanalyze_time(c.oid), '1970-01-01Z') as last_autoanalyze,
+			pg_stat_get_last_vacuum_time(c.oid) as last_vacuum,
+			pg_stat_get_last_autovacuum_time(c.oid) as last_autovacuum,
+			pg_stat_get_last_analyze_time(c.oid) as last_analyze,
+			pg_stat_get_last_autoanalyze_time(c.oid) as last_autoanalyze,
 			pg_stat_get_vacuum_count(c.oid) as vacuum_count,
 			pg_stat_get_autovacuum_count(c.oid) as autovacuum_count,
 			pg_stat_get_analyze_count(c.oid) as analyze_count,
@@ -507,29 +507,32 @@ func (c *PGStatUserTablesCollector) Update(ctx context.Context, instance *instan
 		}
 		emit(statUserTablesNInsSinceVacuum, prometheus.GaugeValue, nInsSinceVacuumMetric)
 
-		lastVacuumMetric := 0.0
+		// The four times below are omitted for a table the operation has
+		// never run on. The query used to COALESCE the NULL to '1970-01-01Z',
+		// which dates the vacuum to the first of January 1970 instead of
+		// saying there has not been one, and 1970 is a date a dashboard will
+		// draw and an alert will subtract from.
+		//
+		// Nothing is lost by leaving the sample out. vacuum_count,
+		// autovacuum_count, analyze_count and autoanalyze_count are published
+		// from the same row and are 0 for exactly these tables, so "it has
+		// never happened" is still on the wire, from a metric that can say it
+		// without naming a date.
 		if lastVacuum.Valid {
-			lastVacuumMetric = float64(lastVacuum.Time.Unix())
+			emit(statUserTablesLastVacuum, prometheus.GaugeValue, float64(lastVacuum.Time.Unix()))
 		}
-		emit(statUserTablesLastVacuum, prometheus.GaugeValue, lastVacuumMetric)
 
-		lastAutovacuumMetric := 0.0
 		if lastAutovacuum.Valid {
-			lastAutovacuumMetric = float64(lastAutovacuum.Time.Unix())
+			emit(statUserTablesLastAutovacuum, prometheus.GaugeValue, float64(lastAutovacuum.Time.Unix()))
 		}
-		emit(statUserTablesLastAutovacuum, prometheus.GaugeValue, lastAutovacuumMetric)
 
-		lastAnalyzeMetric := 0.0
 		if lastAnalyze.Valid {
-			lastAnalyzeMetric = float64(lastAnalyze.Time.Unix())
+			emit(statUserTablesLastAnalyze, prometheus.GaugeValue, float64(lastAnalyze.Time.Unix()))
 		}
-		emit(statUserTablesLastAnalyze, prometheus.GaugeValue, lastAnalyzeMetric)
 
-		lastAutoanalyzeMetric := 0.0
 		if lastAutoanalyze.Valid {
-			lastAutoanalyzeMetric = float64(lastAutoanalyze.Time.Unix())
+			emit(statUserTablesLastAutoanalyze, prometheus.GaugeValue, float64(lastAutoanalyze.Time.Unix()))
 		}
-		emit(statUserTablesLastAutoanalyze, prometheus.GaugeValue, lastAutoanalyzeMetric)
 
 		vacuumCountMetric := 0.0
 		if vacuumCount.Valid {

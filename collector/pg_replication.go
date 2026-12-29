@@ -15,6 +15,7 @@ package collector
 
 import (
 	"context"
+	"database/sql"
 
 	"github.com/percona/postgres_exporter/distribution"
 	"github.com/prometheus/client_golang/prometheus"
@@ -53,16 +54,39 @@ var (
 		[]string{}, nil,
 	)
 
+	// A lag this server cannot measure is left out rather than published as
+	// zero. pg_last_xact_replay_timestamp() is NULL on a standby that has
+	// replayed no transaction yet, and GREATEST ignores a NULL argument
+	// instead of returning one, so GREATEST(0, now() - NULL) was 0 and a
+	// standby that had replayed nothing read as fully caught up.
+	//
+	// The arms are ordered so that the two cases where zero is a measurement
+	// are taken first. A server not in recovery has no upstream to be behind.
+	// A standby whose received and replayed positions are equal has replayed
+	// everything it has, which is zero lag whether or not any transaction has
+	// been replayed yet.
+	//
+	// Each function is read once, in the subquery, because all four are
+	// volatile. Repeating a call across two arms would compare two reads of a
+	// moving server.
 	pgReplicationQuery = `SELECT
 	CASE
-		WHEN NOT pg_is_in_recovery() THEN 0
-                WHEN pg_last_wal_receive_lsn () = pg_last_wal_replay_lsn () THEN 0
-		ELSE GREATEST (0, EXTRACT(EPOCH FROM (now() - pg_last_xact_replay_timestamp())))
+		WHEN NOT in_recovery THEN 0
+		WHEN receive_lsn = replay_lsn THEN 0
+		WHEN replay_ts IS NULL THEN NULL
+		ELSE GREATEST (0, EXTRACT(EPOCH FROM (now() - replay_ts)))
 	END AS lag,
 	CASE
-		WHEN pg_is_in_recovery() THEN 1
+		WHEN in_recovery THEN 1
 		ELSE 0
-	END as is_replica`
+	END AS is_replica
+FROM (
+	SELECT
+		pg_is_in_recovery() AS in_recovery,
+		pg_last_wal_receive_lsn() AS receive_lsn,
+		pg_last_wal_replay_lsn() AS replay_lsn,
+		pg_last_xact_replay_timestamp() AS replay_ts
+) AS server`
 )
 
 func (c *PGReplicationCollector) Update(ctx context.Context, instance *instance, ch chan<- prometheus.Metric) error {
@@ -83,16 +107,21 @@ func (c *PGReplicationCollector) Update(ctx context.Context, instance *instance,
 		pgReplicationQuery,
 	)
 
-	var lag float64
+	var lag sql.NullFloat64
 	var isReplica int64
 	err = row.Scan(&lag, &isReplica)
 	if err != nil {
 		return err
 	}
-	ch <- prometheus.MustNewConstMetric(
-		pgReplicationLag,
-		prometheus.GaugeValue, lag,
-	)
+	// Left out when the query returned NULL, which is the case the query
+	// comment describes. is_replica is always published, because it is
+	// answered by pg_is_in_recovery() alone and that always has an answer.
+	if lag.Valid {
+		ch <- prometheus.MustNewConstMetric(
+			pgReplicationLag,
+			prometheus.GaugeValue, lag.Float64,
+		)
+	}
 	ch <- prometheus.MustNewConstMetric(
 		pgReplicationIsReplica,
 		prometheus.GaugeValue, float64(isReplica),
