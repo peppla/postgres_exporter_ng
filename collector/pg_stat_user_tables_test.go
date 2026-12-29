@@ -251,10 +251,10 @@ func TestPGStatUserTablesCollectorNullValues(t *testing.T) {
 		{labels: l, metricType: dto.MetricType_GAUGE, value: 0},   // n_dead_tup
 		{labels: l, metricType: dto.MetricType_GAUGE, value: 0},   // n_mod_since_analyze
 		{labels: l, metricType: dto.MetricType_GAUGE, value: 0},   // n_ins_since_vacuum
-		{labels: l, metricType: dto.MetricType_GAUGE, value: 0},   // last_vacuum
-		{labels: l, metricType: dto.MetricType_GAUGE, value: 0},   // last_autovacuum
-		{labels: l, metricType: dto.MetricType_GAUGE, value: 0},   // last_analyze
-		{labels: l, metricType: dto.MetricType_GAUGE, value: 0},   // last_autoanalyze
+		// The four last_* times are absent from this list on purpose. A NULL
+		// time means the operation has never run on this table, and the
+		// sample is left out rather than published as the Unix epoch. The
+		// four counts below say the same thing without naming a date.
 		{labels: l, metricType: dto.MetricType_COUNTER, value: 0}, // vacuum_count
 		{labels: l, metricType: dto.MetricType_COUNTER, value: 0}, // autovacuum_count
 		{labels: l, metricType: dto.MetricType_COUNTER, value: 0}, // analyze_count
@@ -279,6 +279,12 @@ func TestPGStatUserTablesCollectorNullValues(t *testing.T) {
 			convey.So(expect, convey.ShouldResemble, m)
 		}
 	})
+	// Without this the four omitted times would not be checked at all: a
+	// collector that published them anyway would leave four metrics unread
+	// on the channel and the loop above would never look.
+	if extra, open := <-ch; open {
+		t.Errorf("a row of NULLs published a further metric, %s, want the four last_* samples left out", extra.Desc())
+	}
 	if err := mock.ExpectationsWereMet(); err != nil {
 		t.Errorf("there were unfulfilled exceptions: %s", err)
 	}
