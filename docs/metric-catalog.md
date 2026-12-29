@@ -733,10 +733,10 @@ Times here are milliseconds, which the names do not say.
 | `pg_stat_user_tables_n_dead_tup` | gauge | rows | 15-19 | Estimated dead rows awaiting vacuum. |
 | `pg_stat_user_tables_n_mod_since_analyze` | gauge | rows | 15-19 | Estimated rows changed since the last analyze. What autovacuum compares against its analyze threshold. |
 | `pg_stat_user_tables_n_ins_since_vacuum` | gauge | rows | 15-19 | Estimated rows inserted since the last vacuum. A gauge because vacuum moves its reference point, not an insertion counter. |
-| `pg_stat_user_tables_last_vacuum` | gauge | seconds since the epoch | 15-19 | When the table was last vacuumed by hand. Absent on a table that never has been. `pg_stat_user_tables_vacuum_count` is 0 for exactly those tables and says so without naming a date. |
-| `pg_stat_user_tables_last_autovacuum` | gauge | seconds since the epoch | 15-19 | When autovacuum last vacuumed it. Absent if it never has, with `pg_stat_user_tables_autovacuum_count` at 0. |
-| `pg_stat_user_tables_last_analyze` | gauge | seconds since the epoch | 15-19 | When the table was last analyzed by hand. Absent if it never has, with `pg_stat_user_tables_analyze_count` at 0. |
-| `pg_stat_user_tables_last_autoanalyze` | gauge | seconds since the epoch | 15-19 | When autovacuum last analyzed it. Absent if it never has, with `pg_stat_user_tables_autoanalyze_count` at 0. |
+| `pg_stat_user_tables_last_vacuum` | gauge | seconds since the epoch | 15-19 | When the table was last vacuumed by hand. Absent on a table that never has been, and absent again after the statistics are reset, because a reset clears the time with everything else. `pg_stat_user_tables_vacuum_count` reads 0 in both cases, so it is the metric to ask whether a vacuum has been recorded. The pairing of time and count was measured on PostgreSQL 19 over four histories, written up in [breaking-changes.md](breaking-changes.md). |
+| `pg_stat_user_tables_last_autovacuum` | gauge | seconds since the epoch | 15-19 | When autovacuum last vacuumed it. Absent on the same terms as the row above, with `pg_stat_user_tables_autovacuum_count` at 0. |
+| `pg_stat_user_tables_last_analyze` | gauge | seconds since the epoch | 15-19 | When the table was last analyzed by hand. Absent on the same terms, with `pg_stat_user_tables_analyze_count` at 0. |
+| `pg_stat_user_tables_last_autoanalyze` | gauge | seconds since the epoch | 15-19 | When autovacuum last analyzed it. Absent on the same terms, with `pg_stat_user_tables_autoanalyze_count` at 0. |
 | `pg_stat_user_tables_vacuum_count` | counter | runs | 15-19 | Manual vacuums. |
 | `pg_stat_user_tables_autovacuum_count` | counter | runs | 15-19 | Autovacuum vacuums. |
 | `pg_stat_user_tables_analyze_count` | counter | runs | 15-19 | Manual analyzes. |
