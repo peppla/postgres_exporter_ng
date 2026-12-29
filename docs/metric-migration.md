@@ -95,7 +95,16 @@ runs a per-query `databases:` list; the Go collectors fan out across the
 selected set and label every sample with `datname` from `current_database()`,
 so adding a database needs no configuration change.
 
-## queries-mr.yaml
+## queries-mr.yaml, removed 2026-12-29
+
+The file no longer ships. These rows stay because they are the only record of
+where its metrics went, and `TestRetiredNamespacesKeepTheirMappingRows` holds
+them here now that there is no file for the drift check to read.
+
+Two of its three namespaces published a name a collector publishes as well,
+so for those the retirement ends a double publication rather than removing a
+measurement. Measured on PostgreSQL 19 with the file enabled: the duplicate
+series carried a `server` label and the collector's did not.
 
 | namespace | replacement | status |
 | --- | --- | --- |

@@ -39,10 +39,10 @@ import (
 // carrying a branch that never executes.
 //
 // The two are mutually exclusive by distribution and publish the same metric
-// names, so a dashboard asks one question and gets an answer on both. That
-// matches what queries-mr.yaml does, a file that still ships: it publishes
-// pg_replication_lag on
-// both, choosing between a standard query and an Aurora one.
+// names, so a dashboard asks one question and gets an answer on both. That is
+// the shape queries-mr.yaml had, choosing between a standard query and an
+// Aurora one under a single name. That file was removed on 2026-12-29 and
+// these two collectors are what replaced it.
 const auroraReplicationCollectorName = "aurora_replication"
 
 func init() {
