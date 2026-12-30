@@ -231,10 +231,6 @@ Corrected 2026-12-29. `queries-mr.yaml` has since been audited and removed,
 with its own section below. Two files ship now, `queries-lr.yaml` and
 `queries-postgres-uptime.yml`.
 
-Corrected 2026-12-29. `queries-mr.yaml` has since been audited and removed,
-with its own section below. Two files ship now, `queries-lr.yaml` and
-`queries-postgres-uptime.yml`.
-
 ## The WAL receiver positions, 2026-12-12
 
 Three metrics were removed and three changed type. Nothing replaces the three
