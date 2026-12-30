@@ -443,3 +443,49 @@ func TestBreakingChangeReplacementsExist(t *testing.T) {
 	}
 	t.Logf("%d removals with a replacement, %d still to write", named, pending)
 }
+
+// headingLine matches a markdown heading and captures its text.
+var headingLine = regexp.MustCompile(`(?m)^(#{2,4}) (.+?)\s*$`)
+
+// TestTheMigrationDocumentsHaveNoRepeatedSections is here because the same
+// section was written twice, twice.
+//
+// Both documents are appended to as each producer is retired, and an append
+// that lands twice is invisible to every other check in this file: they all
+// ask whether a row is present, and a duplicate is present. The review that
+// caught it read the whole file by eye, which does not scale to the next
+// retirement.
+//
+// A heading repeated inside one document is the signal. Two documents can
+// share a heading, and two files retired for the same reason can share a
+// sentence, so the check is per document and on headings alone.
+func TestTheMigrationDocumentsHaveNoRepeatedSections(t *testing.T) {
+	paths := []string{migrationPath, breakingChangesPath}
+
+	checked := 0
+	for _, path := range paths {
+		content, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatalf("reading %s: %s", path, err)
+		}
+
+		seen := map[string]int{}
+		for _, m := range headingLine.FindAllStringSubmatch(string(content), -1) {
+			heading := m[1] + " " + m[2]
+			seen[heading]++
+			checked++
+		}
+
+		for heading, count := range seen {
+			if count > 1 {
+				t.Errorf("%s carries %q %d times. A section written twice passes every row check in this file, because a duplicate row is still a row. Delete the copy", path, heading, count)
+			}
+		}
+	}
+
+	// Without this the test passes on two documents that have become empty,
+	// or on a regexp that stopped matching headings at all.
+	if checked < 20 {
+		t.Fatalf("only %d headings were read across %d documents, which is too few to have read them, so this test proves nothing", checked, len(paths))
+	}
+}
