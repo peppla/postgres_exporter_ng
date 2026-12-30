@@ -1362,7 +1362,7 @@ func (s *IntegrationSuite) TestIndexIOFansOutAcrossDatabases(c *C) {
 		Commentf("the collector under test is not enabled"))
 
 	families := gather(c, pc)
-	f, ok := families["pg_statio_user_indexes_idx_blks_read_total"]
+	f, ok := families["pg_statio_user_indexes_idx_blks_read"]
 	c.Assert(ok, Equals, true, Commentf("the index I/O collector produced nothing"))
 
 	databases := map[string]bool{}

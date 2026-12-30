@@ -791,8 +791,8 @@ Buffer and disk reads per index.
 
 | metric | type | unit | versions | what it measures |
 | --- | --- | --- | --- | --- |
-| `pg_statio_user_indexes_idx_blks_read_total` | counter | blocks | 15-19 | Blocks read from disk for this index. |
-| `pg_statio_user_indexes_idx_blks_hit_total` | counter | blocks | 15-19 | Blocks found in the buffer cache for this index. |
+| `pg_statio_user_indexes_idx_blks_read` | counter | blocks | 15-19 | Blocks read from disk for this index. |
+| `pg_statio_user_indexes_idx_blks_hit` | counter | blocks | 15-19 | Blocks found in the buffer cache for this index. |
 
 ## statio_user_tables
 

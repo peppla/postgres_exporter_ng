@@ -22,6 +22,19 @@
   collector reports, so two series in all. Nothing breaks. A dashboard built
   on `pg_scrape_collector_unsupported` sees one permanent hit it did not see
   before, and `--no-collector.aurora_replication` removes it.
+* [CHANGE] The `statio_user_indexes` collector publishes
+  `pg_statio_user_indexes_idx_blks_read` and
+  `pg_statio_user_indexes_idx_blks_hit`. Both carried a `_total` suffix
+  before, which arrived from upstream along with the collector. A metric here
+  is named for the view and the column it reads, and these two read
+  `idx_blks_read` and `idx_blks_hit` from `pg_statio_user_indexes`. The same
+  two columns on `pg_statio_user_tables` were already published without the
+  suffix, so one spelling now covers both views. Nothing downstream can be
+  reading the old names, because the exporter this one replaces has no
+  `statio_user_indexes` collector and this one keeps it disabled by default.
+  A dashboard carried over from prometheus-community's postgres_exporter with
+  that collector turned on does read them, and `docs/metric-catalog.md` has
+  the current names.
 * [BUGFIX] `pg_stat_wal_receiver_replay_backlog_bytes` no longer reports a
   standby as fully caught up when it cannot read the flushed position.
   `GREATEST` ignores a NULL argument rather than returning NULL, so the clamp
