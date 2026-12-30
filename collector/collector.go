@@ -468,9 +468,15 @@ func WithDatabaseSelection(exclude, include dbselect.List) Option {
 }
 
 // Describe implements the prometheus.Collector interface.
+// Describe announces every descriptor this engine can emit. The list is the
+// descriptors defined in this file, and TestEveryEngineDescriptorIsDeclared
+// derives that list from the source rather than repeating it, so a descriptor
+// added above and forgotten here is a failing test rather than a series a
+// pedantic registry refuses.
 func (p PostgresCollector) Describe(ch chan<- *prometheus.Desc) {
 	ch <- scrapeDurationDesc
 	ch <- scrapeSuccessDesc
+	ch <- scrapeUnsupportedDesc
 	ch <- scrapeDeferredDesc
 	ch <- collectorDatabaseUpDesc
 	ch <- collectorDiscoveredDesc
@@ -482,6 +488,7 @@ func (p PostgresCollector) Describe(ch chan<- *prometheus.Desc) {
 	ch <- collectorAttemptedDesc
 	ch <- collectorScrapedDesc
 	ch <- collectorFailedDesc
+	ch <- collectorUnsupportedDesc
 	ch <- collectorDeferredDesc
 	ch <- collectorDeferredDatabaseDesc
 }

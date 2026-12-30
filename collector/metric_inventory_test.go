@@ -132,10 +132,11 @@ func parsePackageFiles(dir string) (*token.FileSet, []*ast.File, error) {
 // them the derivation was blind to a shape this package already writes.
 //
 // A bare identifier sent on a channel is left out deliberately rather than
-// by omission. PostgresCollector.Describe in collector.go sends fifteen
-// descriptors on one, and describing a descriptor publishes no series, so
-// counting a send would make that function a scope failure the moment a
-// label-free descriptor joined the list. A descriptor used as a map key is
+// by omission. PostgresCollector.Describe in collector.go sends descriptors
+// on one, and describing a descriptor publishes no series, so counting a send
+// would make that function a scope failure the moment a label-free descriptor
+// joined the list. The count of them was written here and went stale the next
+// time Describe changed, which is why it is not written here now. A descriptor used as a map key is
 // left out for the same kind of reason: a key position is where a descriptor
 // is looked up, not where it is handed on.
 //
