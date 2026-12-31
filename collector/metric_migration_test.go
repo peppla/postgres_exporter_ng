@@ -412,6 +412,17 @@ func TestRenamedMetricsStillExistOnBothSides(t *testing.T) {
 		if produced[from] {
 			t.Errorf("%s is listed as a completed rename and a shipped query file still produces it, so it is not complete", from)
 		}
+		// Both engines, not one. The comment above says the old name must be
+		// published by nothing, and checking only the query files left the
+		// collectors unchecked, so a collector that went on publishing the old
+		// name would have read here as a finished rename.
+		//
+		// This also forces the cleanup when a rename is undone. Putting the
+		// _blks_ names back on the collector makes builtIn[from] true, and the
+		// pair then has to leave this map rather than sit here as an identity.
+		if builtIn[from] {
+			t.Errorf("%s is listed as a completed rename and a collector still publishes it. Either the rename did not happen or it was undone, and in both cases this pair does not belong here", from)
+		}
 		if !builtIn[to] {
 			t.Errorf("%s was renamed to %s, which no collector publishes, so the rename went nowhere", from, to)
 		}
