@@ -417,9 +417,8 @@ Replication slot positions.
 
 | metric | type | unit | versions | what it measures |
 | --- | --- | --- | --- | --- |
-| `pg_replication_slots_current_wal_lsn_bytes` | gauge | bytes of WAL | 15-19 | The server's current write-ahead log position, as a number. On a standby this is the position received rather than written, and it is absent on a standby in archive recovery, which receives nothing. |
-| `pg_replication_slots_confirmed_flush_lsn_bytes` | gauge | bytes of WAL | 15-19 | The last position the consumer confirmed. The difference from the current position is how far behind the consumer is, which is not the same as how much WAL the slot holds. Omitted for a slot that has no confirmed position, which is every physical slot and any logical slot nothing has consumed from yet. |
-| `pg_replication_slots_restart_lsn_bytes` | gauge | bytes of WAL | 15-19 | The oldest position the slot still needs, which is what retention is measured from. The distance from the current position is how much log the slot is holding on disk, and it is published whether or not the slot is active, because an inactive slot is where it matters. Slots that overlap hold the same segments once, so summing this across slots is not a disk figure. |
+| `pg_replication_slots_retained_wal_bytes` | gauge | bytes of WAL | 15-19 | Write-ahead log this slot is holding: the distance from the server's current position back to the oldest position the slot still needs. Computed in PostgreSQL, so it is exact at any log position. This is the number that grows without limit when a slot is forgotten, and it is published whether or not the slot is active, because an inactive slot is where it matters. Slots that overlap hold the same segments once, so summing this across slots is not a disk figure. Absent on a standby in archive recovery, which receives nothing and so has no position to measure from. |
+| `pg_replication_slots_flush_backlog_bytes` | gauge | bytes of WAL | 15-19 | Write-ahead log the consumer has not confirmed flushing: the distance from the server's current position back to the last position it confirmed. Absent for a slot that has confirmed nothing, which is every physical slot and any logical slot nothing has consumed from yet. |
 | `pg_replication_slots_active` | gauge | boolean | 15-19 | Whether a consumer is connected to the slot right now. Nothing more: it is not a health or validity signal. An inactive slot still holds WAL, which is the state to act on, because a consumer that has gone away leaves the slot retaining log nothing will ever confirm. Measured on 19 with `pg_receivewal` attached and then killed: `active` went 0, 1, 0 while `restart_lsn` stayed where it was and the held log grew. Absent if the server does not answer, which it is documented always to do, so that an unanswered question is not published as the same zero an inactive slot gets. |
 
 ## stat_activity_autovacuum
@@ -911,6 +910,11 @@ false-zero shape the version gating exists to avoid, and it is why the
 availability column says 15-19 for metrics that are only measured below 17.
 PostgreSQL moved that accounting into `pg_stat_io`, which this exporter
 already collects.
+
+Updated 2026-12-31: the three positions this paragraph discusses are gone,
+replaced by `pg_replication_slots_retained_wal_bytes` and
+`pg_replication_slots_flush_backlog_bytes`, which are the two distances the
+paragraph describes, computed in PostgreSQL instead of left to the reader.
 
 `pg_replication_slots_restart_lsn_bytes` was added rather than corrected, and it
 is the position retention is measured from. Before it, the positions published

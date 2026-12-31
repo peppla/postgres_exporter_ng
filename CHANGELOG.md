@@ -61,6 +61,25 @@
   value was always right. A test now fails when two metrics in one file share
   a help string, with the `pg_stat_bgwriter` pairs as the one exception,
   because those publish a single measurement under two names on purpose.
+* [CHANGE] The replication slot collector publishes byte distances instead of
+  absolute log positions. `pg_replication_slots_current_wal_lsn_bytes`,
+  `pg_replication_slots_confirmed_flush_lsn_bytes` and
+  `pg_replication_slots_restart_lsn_bytes` are removed.
+  `pg_replication_slots_retained_wal_bytes` is the log the slot is holding and
+  `pg_replication_slots_flush_backlog_bytes` is the log its consumer has not
+  confirmed, both computed in PostgreSQL. This applies a decision of
+  2026-12-12 that this collector never received, and it is not only a matter
+  of consistency: above 2^53 bytes of lifetime log, float64 cannot represent
+  every byte, so a distance worked out by subtracting two published positions
+  loses bytes. Measured on 19, a true 255 byte gap reads 256 at 8 PB and 0 at
+  2 EB. PostgreSQL subtracts `pg_lsn` values exactly, and the small result
+  converts without loss. `docs/breaking-changes.md` shows how to rewrite a
+  query.
+* [CHANGE] The server's current write-ahead log position is no longer
+  published by the slot collector, and nothing else publishes it. That was
+  already true of a server with no replication slots and is now true of every
+  server. The gap is recorded against `pg_stat_replication` in
+  `docs/metric-migration.md` and is open.
 * [BUGFIX] A server with at least one replication slot could not be scraped
   cleanly. The slot collector was renamed to publish
   `pg_replication_slots_active`, and the query engine's built-in
@@ -72,10 +91,10 @@
   log line showed it.
 * [CHANGE] The `pg_replication_slots` namespace is removed from the query
   engine, which is the standing decision that the query engine collects no
-  built-in metric. `pg_replication_slots_pg_wal_lsn_diff` goes with it;
-  subtract `pg_replication_slots_restart_lsn_bytes` from
-  `pg_replication_slots_current_wal_lsn_bytes` for the same number. The
-  `server` label those copies carried goes too.
+  built-in metric. `pg_replication_slots_pg_wal_lsn_diff` is renamed to
+  `pg_replication_slots_retained_wal_bytes`, which the collector computes the
+  same way, in PostgreSQL, and publishes on standbys too. The `server` label
+  those copies carried goes.
 * [CHANGE] The slot metrics gain a `datname` label, the database a logical
   slot belongs to. The removed query engine copy called it `database`. The
   collector calls it `datname`, which is the name every other collector uses

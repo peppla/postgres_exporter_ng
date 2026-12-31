@@ -3713,16 +3713,16 @@ func (s *IntegrationSuite) TestReplicationCollectorsAgainstServer(c *C) {
 	}
 	c.Check(seen, Equals, true, Commentf("the publication this test created is missing"))
 
-	// And the slot has a restart position now.
-	restart, ok := byName["pg_replication_slots_restart_lsn_bytes"]
-	c.Assert(ok, Equals, true, Commentf("the slot has a restart position and nothing published it"))
+	// And the slot is holding log now.
+	restart, ok := byName["pg_replication_slots_retained_wal_bytes"]
+	c.Assert(ok, Equals, true, Commentf("the slot is holding write-ahead log and nothing published how much"))
 	seen = false
 	for _, m := range restart.GetMetric() {
 		for _, l := range m.GetLabel() {
 			if l.GetName() == "slot_name" && l.GetValue() == slot {
 				seen = true
 				c.Check(m.GetGauge().GetValue() > 0, Equals, true,
-					Commentf("the restart position is %v", m.GetGauge().GetValue()))
+					Commentf("the slot is holding %v bytes, which should be above zero", m.GetGauge().GetValue()))
 			}
 		}
 	}
