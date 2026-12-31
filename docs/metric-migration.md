@@ -60,9 +60,9 @@ pg_custom_publication_pubinsert                 ->  pg_publication_pubinsert
 pg_custom_publication_pubupdate                 ->  pg_publication_pubupdate
 pg_custom_publication_pubdelete                 ->  pg_publication_pubdelete
 pg_custom_stat_activity_walsender_backend_start_unix -> pg_stat_activity_walsender_backend_start_seconds
-pg_custom_replication_slots_restart_lsn_bytes   ->  pg_replication_slot_slot_restart_lsn
-pg_custom_replication_slots_active              ->  pg_replication_slot_slot_is_active
-pg_custom_replication_slots_confirmed_flush_lsn_bytes -> pg_replication_slot_slot_confirmed_flush_lsn
+pg_custom_replication_slots_restart_lsn_bytes   ->  pg_replication_slots_restart_lsn_bytes
+pg_custom_replication_slots_active              ->  pg_replication_slots_active
+pg_custom_replication_slots_confirmed_flush_lsn_bytes -> pg_replication_slots_confirmed_flush_lsn_bytes
 ```
 
 ```

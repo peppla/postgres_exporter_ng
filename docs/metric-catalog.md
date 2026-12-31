@@ -402,7 +402,7 @@ Whether this server is a standby, and how far behind it is.
 | `pg_replication_is_replica` | gauge | boolean | 15-19 | 1 on a standby, 0 on a primary, from `pg_is_in_recovery()`. |
 | `pg_replication_lag_seconds` | gauge | seconds | 15-19 | How far behind the primary this standby is, by replay timestamp. Zero on a primary and on a standby whose received and replayed positions match, which are different situations the value does not distinguish. Absent on a standby that has replayed no transaction yet, because there is no replay timestamp to measure from. It used to read zero there, which is the same number a caught-up standby publishes. On Aurora the same name carries this instance's own lag as `aurora_replica_status()` reports it, selected by joining `aurora_db_instance_identifier()` against `server_id`, measured by the cluster rather than by this server, and absent rather than zero when the cluster reports nothing for this instance. The Aurora figure is page-cache lag rather than replay age, which the `aurora_replication` section sets out. |
 
-## replication_slot
+## replication_slots
 
 Replication slot positions.
 
@@ -417,10 +417,10 @@ Replication slot positions.
 
 | metric | type | unit | versions | what it measures |
 | --- | --- | --- | --- | --- |
-| `pg_replication_slot_slot_current_wal_lsn` | gauge | bytes of WAL | 15-19 | The server's current write-ahead log position, as a number. On a standby this is the position received rather than written, and it is absent on a standby in archive recovery, which receives nothing. |
-| `pg_replication_slot_slot_confirmed_flush_lsn` | gauge | bytes of WAL | 15-19 | The last position the consumer confirmed. The difference from the current position is how far behind the consumer is, which is not the same as how much WAL the slot holds. Omitted for a slot that has no confirmed position, which is every physical slot and any logical slot nothing has consumed from yet. |
-| `pg_replication_slot_slot_restart_lsn` | gauge | bytes of WAL | 15-19 | The oldest position the slot still needs, which is what retention is measured from. The distance from the current position is how much log the slot is holding on disk, and it is published whether or not the slot is active, because an inactive slot is where it matters. Slots that overlap hold the same segments once, so summing this across slots is not a disk figure. |
-| `pg_replication_slot_slot_is_active` | gauge | boolean | 15-19 | Whether anything is connected to the slot. An inactive slot still holds WAL. Absent if the server does not answer, which it is documented always to do, so that an unanswered question is not published as the same zero an inactive slot gets. |
+| `pg_replication_slots_current_wal_lsn_bytes` | gauge | bytes of WAL | 15-19 | The server's current write-ahead log position, as a number. On a standby this is the position received rather than written, and it is absent on a standby in archive recovery, which receives nothing. |
+| `pg_replication_slots_confirmed_flush_lsn_bytes` | gauge | bytes of WAL | 15-19 | The last position the consumer confirmed. The difference from the current position is how far behind the consumer is, which is not the same as how much WAL the slot holds. Omitted for a slot that has no confirmed position, which is every physical slot and any logical slot nothing has consumed from yet. |
+| `pg_replication_slots_restart_lsn_bytes` | gauge | bytes of WAL | 15-19 | The oldest position the slot still needs, which is what retention is measured from. The distance from the current position is how much log the slot is holding on disk, and it is published whether or not the slot is active, because an inactive slot is where it matters. Slots that overlap hold the same segments once, so summing this across slots is not a disk figure. |
+| `pg_replication_slots_active` | gauge | boolean | 15-19 | Whether anything is connected to the slot. An inactive slot still holds WAL. Absent if the server does not answer, which it is documented always to do, so that an unanswered question is not published as the same zero an inactive slot gets. |
 
 ## stat_activity_autovacuum
 
@@ -770,9 +770,9 @@ The WAL receiver on a standby.
 | --- | --- | --- | --- | --- |
 | `pg_stat_wal_receiver_receive_start_tli` | gauge | timeline | 15-19 | The first timeline used when the receiver started. |
 | `pg_stat_wal_receiver_received_tli` | gauge | timeline | 15-19 | The timeline of the last position received. |
-| `pg_stat_wal_receiver_last_msg_send_time` | gauge | seconds since the epoch | 15-19 | When the upstream sender sent its last message. |
-| `pg_stat_wal_receiver_last_msg_receipt_time` | gauge | seconds since the epoch | 15-19 | When this server received it. The difference from the send time is the one-way delay, assuming the clocks agree. |
-| `pg_stat_wal_receiver_latest_end_time` | gauge | seconds since the epoch | 15-19 | When that was reported. |
+| `pg_stat_wal_receiver_last_msg_send_time_seconds` | gauge | seconds since the epoch | 15-19 | When the upstream sender sent its last message. |
+| `pg_stat_wal_receiver_last_msg_receipt_time_seconds` | gauge | seconds since the epoch | 15-19 | When this server received it. The difference from the send time is the one-way delay, assuming the clocks agree. |
+| `pg_stat_wal_receiver_latest_end_time_seconds` | gauge | seconds since the epoch | 15-19 | When that was reported. |
 | `pg_stat_wal_receiver_upstream_node` | gauge | node id | 15-19 | The upstream node id, parsed out of a `repmgr_slot_N` slot name. Absent unless the slot follows that convention. |
 | `pg_stat_wal_receiver_replay_backlog_bytes` | gauge | bytes of WAL | 15-19 | Received and flushed to disk on this standby and not yet replayed. The server computes it from two positions it holds at one instant. Absent, not zero, when either position is unknown, and when there is no active WAL receiver, which covers a primary, a promoted standby, and recovery from archives with no streaming connection. |
 
@@ -912,7 +912,7 @@ availability column says 15-19 for metrics that are only measured below 17.
 PostgreSQL moved that accounting into `pg_stat_io`, which this exporter
 already collects.
 
-`pg_replication_slot_slot_restart_lsn` was added rather than corrected, and it
+`pg_replication_slots_restart_lsn_bytes` was added rather than corrected, and it
 is the position retention is measured from. Before it, the positions published
 were the server's current one and the consumer's confirmed flush, and the
 distance between those two is how far behind the consumer is rather than how

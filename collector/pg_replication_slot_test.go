@@ -221,8 +221,8 @@ func TestPgReplicationSlotCollectorTestNilValues(t *testing.T) {
 // consumer that had confirmed nothing. Zero is a real position, the start of
 // the log, so there was nothing in the output to tell the two apart.
 func TestReplicationSlotConfirmedFlushAppliesOnlyWhereItExists(t *testing.T) {
-	const flushMetric = "pg_replication_slot_slot_confirmed_flush_lsn"
-	const restartMetric = "pg_replication_slot_slot_restart_lsn"
+	const flushMetric = "pg_replication_slots_confirmed_flush_lsn_bytes"
+	const restartMetric = "pg_replication_slots_restart_lsn_bytes"
 
 	for _, tc := range []struct {
 		name          string

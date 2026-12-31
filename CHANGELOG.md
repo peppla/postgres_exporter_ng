@@ -22,6 +22,23 @@
   collector reports, so two series in all. Nothing breaks. A dashboard built
   on `pg_scrape_collector_unsupported` sees one permanent hit it did not see
   before, and `--no-collector.aurora_replication` removes it.
+* [CHANGE] Seven metrics are renamed to match the view and the column they
+  read. The four slot metrics become `pg_replication_slots_active`,
+  `pg_replication_slots_current_wal_lsn_bytes`,
+  `pg_replication_slots_confirmed_flush_lsn_bytes` and
+  `pg_replication_slots_restart_lsn_bytes`. The published name used to say
+  `slot` twice, singularise a plural view, rename the column `active`, and
+  stay silent about three values being distances in bytes while every other
+  byte-of-WAL metric says so. The three WAL receiver timestamps gain the
+  `_seconds` suffix that `pg_stat_subscription` already uses for the same two
+  columns. Six of the seven are published by the exporter this one replaces,
+  so this breaks dashboards reading them, and one PMM panel is affected.
+  `docs/breaking-changes.md` carries the table and names the panel.
+* [CHANGE] `--[no-]collector.replication_slot` is now
+  `--[no-]collector.replication_slots`, because one constant named both the
+  collector and its metrics. The old spelling is an unknown flag and stops
+  the exporter at startup rather than being ignored. A `collect[]` parameter
+  asking for `replication_slot` has to ask for `replication_slots`.
 * [BUGFIX] `pg_stat_wal_receiver_replay_backlog_bytes` no longer reports a
   standby as fully caught up when it cannot read the flushed position.
   `GREATEST` ignores a NULL argument rather than returning NULL, so the clamp
