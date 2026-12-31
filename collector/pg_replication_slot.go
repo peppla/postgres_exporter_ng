@@ -21,7 +21,7 @@ import (
 	"github.com/prometheus/client_golang/prometheus"
 )
 
-const replicationSlotSubsystem = "replication_slot"
+const replicationSlotSubsystem = "replication_slots"
 
 func init() {
 	registerCollector(replicationSlotSubsystem, defaultEnabled, scopeCluster, NewPGReplicationSlotCollector)
@@ -40,7 +40,7 @@ var (
 		prometheus.BuildFQName(
 			namespace,
 			replicationSlotSubsystem,
-			"slot_current_wal_lsn",
+			"current_wal_lsn_bytes",
 		),
 		"current wal lsn value",
 		[]string{"slot_name", "plugin", "slot_type"}, nil,
@@ -49,7 +49,7 @@ var (
 		prometheus.BuildFQName(
 			namespace,
 			replicationSlotSubsystem,
-			"slot_confirmed_flush_lsn",
+			"confirmed_flush_lsn_bytes",
 		),
 		"last lsn confirmed flushed to the replication slot",
 		[]string{"slot_name", "plugin", "slot_type"}, nil,
@@ -58,7 +58,7 @@ var (
 		prometheus.BuildFQName(
 			namespace,
 			replicationSlotSubsystem,
-			"slot_is_active",
+			"active",
 		),
 		"whether the replication slot is active or not",
 		[]string{"slot_name", "plugin", "slot_type"}, nil,
@@ -68,7 +68,7 @@ var (
 		prometheus.BuildFQName(
 			namespace,
 			replicationSlotSubsystem,
-			"slot_restart_lsn",
+			"restart_lsn_bytes",
 		),
 		"The oldest write-ahead log position this slot still needs, as a byte offset from the start of the log. The distance from the server's current position is how much log the slot is holding on disk.",
 		[]string{"slot_name", "plugin", "slot_type"}, nil,
