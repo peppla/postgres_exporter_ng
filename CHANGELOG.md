@@ -1,5 +1,20 @@
 ## [Unreleased]
 
+* [CHANGE] `queries-mr.yaml` no longer ships. It published three metrics.
+  `pg_postmaster_start_time_seconds` and `pg_database_size_bytes` are
+  published by the `postmaster` and `database` collectors under the same
+  names, so what goes is the second copy, which was the one carrying a
+  `server` label. `pg_replication_lag` is removed, and the measurement is
+  `pg_replication_lag_seconds` from the `replication` collector off Aurora
+  and the `aurora_replication` collector on it. That is a different number as
+  well as a different name: the file reported the age of the last replayed
+  transaction, which grows on an idle primary with nothing behind, and the
+  collector reports zero when the standby has replayed everything it has
+  received. An alert on "lag above a few seconds" stops firing on idle
+  standbys that were never behind. The bookkeeping series labelled
+  `collector="custom_query.mr"` go with the file. `docs/breaking-changes.md`
+  carries the table and the measurement behind it.
+
 * [FEATURE] An `aurora_replication` collector publishes
   `pg_replication_lag_seconds` and `pg_replication_is_replica` on Amazon
   Aurora. The lag comes from `aurora_replica_status()` and the replica flag

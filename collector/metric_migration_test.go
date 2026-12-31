@@ -41,14 +41,14 @@ const migrationPath = "../docs/metric-migration.md"
 // from this list, so its namespace was in no document and no drift check, and
 // a namespace added to it would have stayed invisible.
 var shippedQueryFiles = []string{
-	"../queries-mr.yaml",
 	"../queries-lr.yaml",
 	"../queries-postgres-uptime.yml",
 }
 
-// retiredNamespaces were shipped in queries-hr.yml, which was removed on
-// 2026-12-12 once every one of its 24 metrics had a replacement or a recorded
-// decision not to replace it.
+// retiredNamespaces were shipped in a query file that no longer exists:
+// queries-hr.yml, removed on 2026-12-12, and queries-mr.yaml, removed on
+// 2026-12-29. Each was removed once every metric in it had a replacement or a
+// recorded decision not to replace it.
 //
 // They are listed here because deleting the file deleted what
 // TestMigrationMappingCoversEveryShippedNamespace reads. Without this list the
@@ -62,6 +62,14 @@ var retiredNamespaces = []string{
 	"pg_custom_stat_activity_walsender",
 	"pg_custom_stat_subscription",
 	"pg_custom_publication",
+
+	// queries-mr.yaml. These three are not pg_custom_ names. The file used
+	// namespaces that collide with the collectors publishing the same
+	// measurement, which is why two of its three metrics were published
+	// twice under one name and separated only by the server label.
+	"pg_replication",
+	"pg_postmaster",
+	"pg_database",
 }
 
 // retiredMetrics is every metric queries-hr.yml published, recovered from the
@@ -131,6 +139,52 @@ func TestRetiredNamespacesKeepTheirMappingRows(t *testing.T) {
 
 	if len(retiredNamespaces) == 0 || len(retiredMetrics) == 0 {
 		t.Fatal("nothing retired was checked, so this test proves nothing")
+	}
+}
+
+// retiredMRMetrics is every metric queries-mr.yaml published, recovered from
+// the file at the commit before it was deleted.
+//
+// Three, and they do not behave like the hr ones. Two are names a collector
+// publishes as well, so what the retirement removes is the duplicate copy and
+// not the metric. The third is a name nothing else publishes, so it is a
+// removal in the ordinary sense. The table has to say which is which, because
+// "your metric is gone" and "your metric stopped arriving twice" need
+// different things from the reader.
+var retiredMRMetrics = []string{
+	"pg_replication_lag",
+	"pg_postmaster_start_time_seconds",
+	"pg_database_size_bytes",
+}
+
+// mrRemovalRow matches a row of the queries-mr.yaml table.
+//
+// It has its own shape rather than reusing removalRow because these are not
+// pg_custom_ names, and a regex loose enough to match them would also match
+// any other table row that opens with a pg_ metric name. That would let the
+// check pass on a document that had lost the table.
+var mrRemovalRow = regexp.MustCompile("(?m)^\\| `(pg_[a-z0-9_]+)` \\| (?:removed|the duplicate copy goes[^|]*) \\|")
+
+// TestTheRetiredMediumResolutionMetricsAreWrittenDown is the hr check's
+// counterpart for queries-mr.yaml, which was removed on 2026-12-29.
+func TestTheRetiredMediumResolutionMetricsAreWrittenDown(t *testing.T) {
+	content, err := os.ReadFile(breakingChangesPath)
+	if err != nil {
+		t.Fatalf("reading the breaking changes: %s", err)
+	}
+
+	listed := map[string]bool{}
+	for _, m := range mrRemovalRow.FindAllStringSubmatch(string(content), -1) {
+		listed[m[1]] = true
+	}
+	if len(listed) == 0 {
+		t.Fatal("the queries-mr.yaml table was not found in the breaking changes, so this test proves nothing")
+	}
+
+	for _, name := range retiredMRMetrics {
+		if !listed[name] {
+			t.Errorf("queries-mr.yaml published %s and the breaking changes have no row saying what happened to it. The file is gone, so this row is the only record", name)
+		}
 	}
 }
 
@@ -208,7 +262,16 @@ func TestRenamedMetricsStillExistOnBothSides(t *testing.T) {
 		"pg_statio_user_tables_toast_blks_read": "pg_statio_user_tables_toast_blocks_read",
 		"pg_statio_user_tables_tidx_blks_hit":   "pg_statio_user_tables_tidx_blocks_hit",
 		"pg_statio_user_tables_tidx_blks_read":  "pg_statio_user_tables_tidx_blocks_read",
-		"pg_replication_lag":                    "pg_replication_lag_seconds",
+	}
+
+	// A rename is complete when the file that published the old name is
+	// gone. Both sides can no longer exist, so the check turns around: the
+	// old name must be published by nothing, the new one must still be
+	// published, and both documents must still carry the row. An upgrader
+	// searching for the name their dashboard uses finds it in the documents
+	// or finds nothing at all.
+	completed := map[string]string{
+		"pg_replication_lag": "pg_replication_lag_seconds",
 	}
 
 	defs, err := readMetricInventory(".")
@@ -244,11 +307,37 @@ func TestRenamedMetricsStillExistOnBothSides(t *testing.T) {
 
 	for from, to := range renames {
 		if !produced[from] {
-			t.Errorf("the mapping lists %s as a query-file metric, and no shipped file produces it any more", from)
+			t.Errorf("the mapping lists %s as a query-file metric, and no shipped file produces it any more. If the file was retired, move the pair to the completed map", from)
 		}
 		if !builtIn[to] {
 			t.Errorf("the mapping sends readers of %s to %s, which no collector publishes", from, to)
 		}
+	}
+
+	mapping, err := os.ReadFile(migrationPath)
+	if err != nil {
+		t.Fatalf("reading the migration mapping: %s", err)
+	}
+	breaking, err := os.ReadFile(breakingChangesPath)
+	if err != nil {
+		t.Fatalf("reading the breaking changes: %s", err)
+	}
+	for from, to := range completed {
+		if produced[from] {
+			t.Errorf("%s is listed as a completed rename and a shipped query file still produces it, so it is not complete", from)
+		}
+		if !builtIn[to] {
+			t.Errorf("%s was renamed to %s, which no collector publishes, so the rename went nowhere", from, to)
+		}
+		for name, doc := range map[string]string{"the migration mapping": string(mapping), "the breaking changes": string(breaking)} {
+			if !strings.Contains(doc, "`"+from+"`") && !strings.Contains(doc, from+" ") {
+				t.Errorf("%s no longer mentions %s, which nothing publishes now, so somebody looking for it has no way back", name, from)
+			}
+		}
+	}
+
+	if len(renames) == 0 || len(completed) == 0 {
+		t.Fatal("no renames were checked, so this test proves nothing")
 	}
 }
 
@@ -353,4 +442,50 @@ func TestBreakingChangeReplacementsExist(t *testing.T) {
 		t.Error("no replacements were named at all")
 	}
 	t.Logf("%d removals with a replacement, %d still to write", named, pending)
+}
+
+// headingLine matches a markdown heading and captures its text.
+var headingLine = regexp.MustCompile(`(?m)^(#{2,4}) (.+?)\s*$`)
+
+// TestTheMigrationDocumentsHaveNoRepeatedSections is here because the same
+// section was written twice, twice.
+//
+// Both documents are appended to as each producer is retired, and an append
+// that lands twice is invisible to every other check in this file: they all
+// ask whether a row is present, and a duplicate is present. The review that
+// caught it read the whole file by eye, which does not scale to the next
+// retirement.
+//
+// A heading repeated inside one document is the signal. Two documents can
+// share a heading, and two files retired for the same reason can share a
+// sentence, so the check is per document and on headings alone.
+func TestTheMigrationDocumentsHaveNoRepeatedSections(t *testing.T) {
+	paths := []string{migrationPath, breakingChangesPath}
+
+	checked := 0
+	for _, path := range paths {
+		content, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatalf("reading %s: %s", path, err)
+		}
+
+		seen := map[string]int{}
+		for _, m := range headingLine.FindAllStringSubmatch(string(content), -1) {
+			heading := m[1] + " " + m[2]
+			seen[heading]++
+			checked++
+		}
+
+		for heading, count := range seen {
+			if count > 1 {
+				t.Errorf("%s carries %q %d times. A section written twice passes every row check in this file, because a duplicate row is still a row. Delete the copy", path, heading, count)
+			}
+		}
+	}
+
+	// Without this the test passes on two documents that have become empty,
+	// or on a regexp that stopped matching headings at all.
+	if checked < 20 {
+		t.Fatalf("only %d headings were read across %d documents, which is too few to have read them, so this test proves nothing", checked, len(paths))
+	}
 }

@@ -227,6 +227,10 @@ publishes `pg_postmaster_uptime_seconds`. It was in no document and in no
 drift check until then. It is not affected by this change either, and it keeps
 shipping. `docs/metric-migration.md` now carries its row.
 
+Corrected 2026-12-29. `queries-mr.yaml` has since been audited and removed,
+with its own section below. Two files ship now, `queries-lr.yaml` and
+`queries-postgres-uptime.yml`.
+
 ## The WAL receiver positions, 2026-12-12
 
 Three metrics were removed and three changed type. Nothing replaces the three
@@ -324,6 +328,10 @@ pg_statio_user_tables_tidx_blks_hit    ->  pg_statio_user_tables_tidx_blocks_hit
 pg_statio_user_tables_tidx_blks_read   ->  pg_statio_user_tables_tidx_blocks_read
 pg_replication_lag                     ->  pg_replication_lag_seconds
 ```
+
+Updated 2026-12-29. The last pair has happened. `queries-mr.yaml` is removed,
+so nothing publishes `pg_replication_lag` any more. The eight above it are
+still pending, because `queries-lr.yaml` still ships.
 
 ## Twenty families stop being published twice
 
@@ -540,6 +548,59 @@ further vacuum followed by `pg_stat_reset`, which clears both again. That is
 what the measurement covers. It is not a statement about every version or
 every way statistics can be lost, so read the count as the place to ask
 rather than as a guarantee derived from the timestamp.
+
+## queries-mr.yaml is removed, 2026-12-29
+
+The file published three metrics. Two of them are names a collector publishes
+as well, so what goes there is the second copy rather than the measurement.
+
+| metric | what happens | where the measurement is now |
+| --- | --- | --- |
+| `pg_replication_lag` | removed | `pg_replication_lag_seconds`, from the `replication` collector off Aurora and the `aurora_replication` collector on it |
+| `pg_postmaster_start_time_seconds` | the duplicate copy goes, the metric stays | the `postmaster` collector, same name, no `server` label |
+| `pg_database_size_bytes` | the duplicate copy goes, the metric stays | the `database` collector, same name and `datname` label, no `server` label |
+
+Measured on PostgreSQL 19, scraping the exporter with the file enabled and
+again without it. With it, `pg_database_size_bytes` arrived twice for each of
+the four databases, once from the collector and once with
+`server="127.0.0.1:5432"` attached, and `pg_postmaster_start_time_seconds`
+arrived twice the same way. Without it, each arrived once, from the
+collector. `pg_replication_lag` arrived only from the file and is the one
+name that stops existing.
+
+The bookkeeping series for the file go with it: everything labelled
+`collector="custom_query.mr"`, which is the per-collector scrape duration,
+error, database counts and `pg_up`.
+
+### The lag is a different number, not only a different name
+
+The file computed the lag from the timestamp of the last replayed transaction
+whenever the server was in recovery. The collector reports zero when the
+standby has caught up. On a caught-up standby with received and replayed
+positions equal, the file reported 0.95 seconds and the collector reported 0,
+both describing the same standby. The file was reporting the age of the last
+transaction it replayed, which grows on an idle primary without anything
+being behind.
+
+An alert on "lag above a few seconds" will stop firing on idle standbys that
+were never behind. That is the point of the change rather than a side effect
+of it.
+
+On Aurora the file selected a second query, and the `aurora_replication`
+collector replaces it. Two differences are recorded in the Aurora section
+below: the file wrapped the lag in `COALESCE(..., 0)` and the collector
+leaves it absent, and the file took the maximum across the cluster where the
+collector publishes the connected instance's own figure.
+
+### What to change
+
+A dashboard or alert using `pg_replication_lag` moves to
+`pg_replication_lag_seconds` and should have its threshold rechecked, because
+the number means something else.
+
+A query that pinned `server` on the other two stops matching. A query that
+did not pin it stops returning two series per thing and starts returning one,
+so a `sum` over either family halves. It was double before.
 
 ## Where each of these lands
 
