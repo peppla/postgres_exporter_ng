@@ -237,6 +237,11 @@ Corrected 2026-12-29. `queries-mr.yaml` has since been audited and removed,
 with its own section below. Two files ship now, `queries-lr.yaml` and
 `queries-postgres-uptime.yml`.
 
+Corrected 2026-12-31. `queries-lr.yaml` has since been audited and removed as
+well, with its own section below. One file ships now,
+`queries-postgres-uptime.yml`, and no collector publishes the metric it
+produces.
+
 ## The WAL receiver positions, 2026-12-12
 
 Three metrics were removed and three changed type. Nothing replaces the three
@@ -339,11 +344,22 @@ Updated 2026-12-29. The last pair has happened. `queries-mr.yaml` is removed,
 so nothing publishes `pg_replication_lag` any more. The eight above it are
 still pending, because `queries-lr.yaml` still ships.
 
+Updated 2026-12-31. The eight have happened too. `queries-lr.yaml` is removed,
+so nothing publishes the `_blks_` names any more. Every rename in this block
+is now complete, which is why the pending half of
+`TestRenamedMetricsStillExistOnBothSides` no longer exists.
+
 ## Twenty families stop being published twice
 
 Twenty metric families are published by both engines today, under one name,
 separated only by the `server` label. The measured detail is in
 [metric-migration.md](metric-migration.md).
+
+Updated 2026-12-31. This has happened. `queries-mr.yaml` took one of the
+twenty on 2026-12-29 and `queries-lr.yaml` took the other nineteen on
+2026-12-31. No family is published twice under one name any more, because
+`queries-postgres-uptime.yml` is the only query file left and no collector
+publishes `pg_postmaster_uptime_seconds`.
 
 A query that pins `server` to the query engine's value stops matching. A query
 that does not pin it stops returning two series per thing and starts returning
@@ -719,11 +735,26 @@ slot nothing has consumed from. Both are absent on a standby in archive
 recovery, which receives nothing and so has no position to measure from, and
 that is where the old `current_wal_lsn_bytes` was absent.
 
-The server's current log position is no longer published by this collector.
-Nothing else publishes it either, which was already true for a server with no
-slots and is now true for every server. That gap is recorded against
-`pg_stat_replication` in [metric-migration.md](metric-migration.md) and is
-open.
+The server's current log position is no longer published by this collector,
+and no other collector publishes it. The query engine still does, as
+`pg_stat_replication_pg_current_wal_lsn_bytes`, so nothing breaks today.
+
+Removing it from here is right. It describes the server, not a slot, and this
+collector repeated it on every slot row. The consequence is further off. When
+the `pg_stat_replication` namespace is retired in its turn, that position goes
+with it, and then a standby's byte lag cannot be computed on a primary at all,
+because the `stat_replication` collector publishes each standby's write, flush
+and replay positions and the distance needs the primary's current position to
+subtract from.
+
+So that retirement has a prerequisite. The `stat_replication` collector holds
+the same three absolute positions this one just lost, and the same decision of
+2026-12-12 applies to it unchanged. Converting it to three distances computed
+in PostgreSQL removes the need for the primary's position, and removes the
+float64 limit described above wherever a server has written more than 2^53
+bytes of log. That is a compatibility change on three more published metrics
+and is not made here. It is recorded against `pg_stat_replication` in
+[metric-migration.md](metric-migration.md).
 
 ### What `active` means
 
@@ -736,6 +767,75 @@ write-ahead log that nothing will ever confirm.
 Measured on 19 by attaching `pg_receivewal` to a physical slot and killing
 it. `active` went 0, then 1, then 0, while `restart_lsn` stayed where it was
 and the log held behind the slot grew to 7846 kB.
+## queries-lr.yaml is removed, 2026-12-31
+
+The last of the three shipped query files. It published 28 metrics across
+three namespaces, and every one of them had a built-in replacement before it
+went.
+
+| metric | what happens to it |
+| --- | --- |
+| `pg_stat_user_tables_seq_scan` | the duplicate copy goes, the `stat_user_tables` collector publishes the same name |
+| `pg_stat_user_tables_seq_tup_read` | the duplicate copy goes, the `stat_user_tables` collector publishes the same name |
+| `pg_stat_user_tables_idx_scan` | the duplicate copy goes, the `stat_user_tables` collector publishes the same name |
+| `pg_stat_user_tables_idx_tup_fetch` | the duplicate copy goes, the `stat_user_tables` collector publishes the same name |
+| `pg_stat_user_tables_n_tup_ins` | the duplicate copy goes, the `stat_user_tables` collector publishes the same name |
+| `pg_stat_user_tables_n_tup_upd` | the duplicate copy goes, the `stat_user_tables` collector publishes the same name |
+| `pg_stat_user_tables_n_tup_del` | the duplicate copy goes, the `stat_user_tables` collector publishes the same name |
+| `pg_stat_user_tables_n_tup_hot_upd` | the duplicate copy goes, the `stat_user_tables` collector publishes the same name |
+| `pg_stat_user_tables_n_live_tup` | the duplicate copy goes, the `stat_user_tables` collector publishes the same name |
+| `pg_stat_user_tables_n_dead_tup` | the duplicate copy goes, the `stat_user_tables` collector publishes the same name |
+| `pg_stat_user_tables_n_mod_since_analyze` | the duplicate copy goes, the `stat_user_tables` collector publishes the same name |
+| `pg_stat_user_tables_last_vacuum` | the duplicate copy goes, the `stat_user_tables` collector publishes the same name |
+| `pg_stat_user_tables_last_autovacuum` | the duplicate copy goes, the `stat_user_tables` collector publishes the same name |
+| `pg_stat_user_tables_last_analyze` | the duplicate copy goes, the `stat_user_tables` collector publishes the same name |
+| `pg_stat_user_tables_last_autoanalyze` | the duplicate copy goes, the `stat_user_tables` collector publishes the same name |
+| `pg_stat_user_tables_vacuum_count` | the duplicate copy goes, the `stat_user_tables` collector publishes the same name |
+| `pg_stat_user_tables_autovacuum_count` | the duplicate copy goes, the `stat_user_tables` collector publishes the same name |
+| `pg_stat_user_tables_analyze_count` | the duplicate copy goes, the `stat_user_tables` collector publishes the same name |
+| `pg_stat_user_tables_autoanalyze_count` | the duplicate copy goes, the `stat_user_tables` collector publishes the same name |
+| `pg_statio_user_tables_heap_blks_read` | renamed to `pg_statio_user_tables_heap_blocks_read` |
+| `pg_statio_user_tables_heap_blks_hit` | renamed to `pg_statio_user_tables_heap_blocks_hit` |
+| `pg_statio_user_tables_idx_blks_read` | renamed to `pg_statio_user_tables_idx_blocks_read` |
+| `pg_statio_user_tables_idx_blks_hit` | renamed to `pg_statio_user_tables_idx_blocks_hit` |
+| `pg_statio_user_tables_toast_blks_read` | renamed to `pg_statio_user_tables_toast_blocks_read` |
+| `pg_statio_user_tables_toast_blks_hit` | renamed to `pg_statio_user_tables_toast_blocks_hit` |
+| `pg_statio_user_tables_tidx_blks_read` | renamed to `pg_statio_user_tables_tidx_blocks_read` |
+| `pg_statio_user_tables_tidx_blks_hit` | renamed to `pg_statio_user_tables_tidx_blocks_hit` |
+| `pg_custom_database_size_custom_bytes` | replaced by `pg_database_size_bytes` |
+
+Nineteen of the twenty-eight were already published by the `stat_user_tables`
+collector under the same name, so what ends for those is a double
+publication, not a measurement. The two series differed only by the `server`
+label the query engine adds. A query that pinned `server` to the file's value
+stops matching. A query that did not pin it stops returning two series per
+table and starts returning one, so a `sum` over such a family halves, and it
+was double before.
+
+Eight are renamed, because the collector spells the PostgreSQL column
+`heap_blks_read` as `heap_blocks_read`. That spelling is itself being undone
+in a separate change, after which these eight names are what they always
+were and this table's middle column becomes the long way round to saying
+nothing changed.
+
+One is the last `pg_custom_` name that shipped. With this file gone, the
+decision of 2026-11-21 that every metric beginning `pg_custom_` disappears is
+carried out in full.
+
+### It also removes the last false zero
+
+The file selected `COALESCE(last_vacuum, '1970-01-01Z')` over four timestamp
+columns, so a table that had never been vacuumed was published as the Unix
+epoch rather than left out. The collector stopped doing that on 2026-12-29
+and the file carried on doing it, so until now both answers were on the same
+`/metrics` page under the same name. Measured on PostgreSQL 19 before the
+retirement: the server reported NULL for `last_autovacuum` and
+`last_autoanalyze` on the test table, the collector published nothing, and
+the file published 0.
+
+An alert written as `pg_stat_user_tables_last_autovacuum > 0 and (time() -
+pg_stat_user_tables_last_autovacuum) > 60*60*24*10` keeps working. The `> 0`
+guard was there to step around the epoch, and it now steps around nothing.
 
 ## Zero stops standing in for an unknown value, 2026-12-29
 

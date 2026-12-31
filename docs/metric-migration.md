@@ -77,7 +77,7 @@ pg_statio_user_tables_tidx_blks_read   ->  pg_statio_user_tables_tidx_blocks_rea
 pg_replication_lag                     ->  pg_replication_lag_seconds
 ```
 
-## queries-lr.yaml
+## queries-lr.yaml, removed 2026-12-31
 
 | namespace | replacement | status |
 | --- | --- | --- |
@@ -85,10 +85,16 @@ pg_replication_lag                     ->  pg_replication_lag_seconds
 | `pg_statio_user_tables` | the `statio_user_tables` collector | fully covered, under renamed metrics |
 | `pg_custom_database_size_custom` | the `database` collector, as `pg_database_size_bytes` | covered under a different name |
 
-Everything this file produces has a built-in replacement, and nineteen of its
-metrics are published alongside identical built-in ones right now. It is the
-first candidate for retirement, and retiring it is a rename for anything
-reading `_blks_` or `pg_custom_database_size_custom_bytes`.
+The file no longer ships. These rows stay because they are the only record of
+where its metrics went, and `TestRetiredNamespacesKeepTheirMappingRows` holds
+them here now that there is no file for the drift check to read.
+
+Everything it produced had a built-in replacement before it went. Nineteen of
+its metrics were published alongside identical built-in ones, so for those the
+retirement ends a double publication rather than removing a measurement. Eight
+were renames and one, `pg_custom_database_size_custom_bytes`, was the last
+`pg_custom_` name that shipped. `docs/breaking-changes.md` carries the row for
+each of the twenty-eight.
 
 The built-in collectors also do something this file cannot. The query engine
 runs a per-query `databases:` list; the Go collectors fan out across the
@@ -243,8 +249,8 @@ them, because what matters about them is what replaces them.
 | --- | --- | --- | --- |
 | `pg_stat_database_conflicts` | recovery conflicts per database, by cause: tablespace, lock, snapshot, bufferpin, deadlock | none | not covered. The `stat_database` collector reads `pg_stat_database`, which carries only the `conflicts` total, not the breakdown by cause |
 | `pg_lock_conflicts` | count of locks per blocking backend | none | not covered. The `locks` collector counts locks by mode, not by who is blocking whom |
-| `pg_stat_replication` | two numbers per standby: the server's current WAL position in bytes, and the byte distance from it to that standby's replay position. The positions, the three lag intervals, the sync state and the priority are all read and discarded by the mapping, and reach no metric. `application_name`, `client_addr`, `state` and `pid` are labels | the collector this change adds | partly covered. The collector publishes each standby's write, flush and replay positions, which is more than the single replay distance this map computes, and it does not publish the primary's current position, which the map does. A server with no replication slots has no other producer for that position, so the distance cannot be reconstructed there. That gap is open |
-| `pg_replication_slots` | two numbers per slot: whether it is active, and the byte distance from the current position to `restart_lsn`. `slot_name` and `database` are labels | the `replication_slots` collector | removed 2026-12-31, fully covered. The collector publishes whether a slot is active and the current, confirmed-flush and restart positions, so the distance is a subtraction a query can do. The `database` label moved to the collector as `datname`, which is the name every other collector uses for the database a sample describes |
+| `pg_stat_replication` | two numbers per standby: the server's current WAL position in bytes, and the byte distance from it to that standby's replay position. The positions, the three lag intervals, the sync state and the priority are all read and discarded by the mapping, and reach no metric. `application_name`, `client_addr`, `state` and `pid` are labels | the collector this change adds | partly covered. The collector publishes each standby's write, flush and replay positions, which is more than the single replay distance this map computes, and it does not publish the primary's current position, which the map does. A server with no replication slots has no other producer for that position, so the distance cannot be reconstructed there. That gap is open. Updated 2026-12-31: the slot collector stopped publishing that position on this date, so no collector publishes it now. The query engine still does, through this namespace's own `pg_current_wal_lsn_bytes` column, so the distance is still computable until this namespace is retired. That makes a prerequisite for retiring it. This collector publishes three absolute positions, and the decision of 2026-12-12 says it should publish the three distances, computed in PostgreSQL, which needs no current position and also removes the float64 limit described in [breaking-changes.md](breaking-changes.md). That is a compatibility change on three published metrics and is not made here |
+| `pg_replication_slots` | two numbers per slot: whether it is active, and the byte distance from the current position to `restart_lsn`. `slot_name` and `database` are labels | the `replication_slots` collector | removed 2026-12-31, fully covered. The collector publishes whether a slot is active and the same distance, as `pg_replication_slots_retained_wal_bytes`, computed in PostgreSQL rather than subtracted in PromQL, and on standbys too, which this map's `WHERE pg_is_in_recovery() = False` excluded. `pg_replication_slots_flush_backlog_bytes` is the matching distance to the confirmed flush position. The `database` label moved to the collector as `datname`, which is the name every other collector uses for the database a sample describes |
 | `pg_stat_archiver` | three numbers: archived and failed counts, and the seconds since the last successful archive. The file names, the three timestamps and the reset time are read and discarded by the mapping, and reach no metric | none | not covered. No Go collector reads `pg_stat_archiver` |
 | `pg_stat_activity` | connection counts and the longest transaction and state durations, by database, state, user and application | none | not covered. The `long_running_transactions` and `process_idle` collectors read the same view for different things, and neither reports connection counts by state |
 | `querySettings` | every `pg_settings` row of type bool, integer or real, as `pg_settings_<name>` | a collector, to be written | not covered yet. The direction is settled: this output and its enable and disable behaviour are preserved and moved to a collector, with no period where both publish it. It is one series per setting per server, a few hundred of them, and what it reports is the monitored connection's effective settings, including anything a role or session override changes, rather than the server's configured defaults |

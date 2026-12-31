@@ -76,10 +76,16 @@
   converts without loss. `docs/breaking-changes.md` shows how to rewrite a
   query.
 * [CHANGE] The server's current write-ahead log position is no longer
-  published by the slot collector, and nothing else publishes it. That was
-  already true of a server with no replication slots and is now true of every
-  server. The gap is recorded against `pg_stat_replication` in
-  `docs/metric-migration.md` and is open.
+  published by the slot collector, and no other collector publishes it. The
+  query engine still does, as `pg_stat_replication_pg_current_wal_lsn_bytes`,
+  so nothing breaks today. Removing it from the slot collector is right, since
+  it describes the server rather than a slot and was repeated on every slot
+  row. The consequence lands later. Retiring the `pg_stat_replication`
+  namespace takes that position with it, and a standby's byte lag then cannot
+  be computed on a primary, because the `stat_replication` collector publishes
+  each standby's position and the distance needs the primary's to subtract
+  from. Converting that collector to distances removes the need for it, and is
+  recorded against `pg_stat_replication` in `docs/metric-migration.md`.
 * [BUGFIX] A server with at least one replication slot could not be scraped
   cleanly. The slot collector was renamed to publish
   `pg_replication_slots_active`, and the query engine's built-in
@@ -127,6 +133,27 @@
   from prometheus-community's postgres_exporter, which is where both the
   collector and the names came from. `docs/breaking-changes.md` carries the
   entry and `docs/metric-catalog.md` has the current names.
+* [CHANGE] `queries-lr.yaml` no longer ships, which was the last of the three
+  query files the exporter carried. It published 28 metrics. Nineteen were
+  already published by the `stat_user_tables` collector under the same name,
+  so what ends for those is a double publication. A query that pinned
+  `server` to the file's value stops matching, and a `sum` over such a family
+  halves, because it was double before. Eight were the `pg_statio_user_tables`
+  `_blks_` names, which the collector spells `_blocks_`. One was
+  `pg_custom_database_size_custom_bytes`, replaced by `pg_database_size_bytes`
+  from the `database` collector. `docs/breaking-changes.md` carries a row for
+  each of the 28.
+* [CHANGE] Nothing the exporter ships publishes a metric beginning
+  `pg_custom_` any more. `queries-lr.yaml` held the last one, so the decision
+  that every `pg_custom_` name disappears is carried out in full. The removal
+  table in `docs/breaking-changes.md` stays, because it is the only record of
+  where those metrics went.
+* [BUGFIX] The last producer of a vacuum timestamp of zero is gone.
+  `queries-lr.yaml` selected `COALESCE(last_vacuum, '1970-01-01Z')` over four
+  columns, so a table that had never been vacuumed was published as the Unix
+  epoch. The collector stopped doing that on 2026-12-29 and the file carried
+  on, so both answers sat on one `/metrics` page under one name. An alert
+  guarding with `> 0` keeps working and now guards against nothing.
 * [BUGFIX] `pg_stat_wal_receiver_replay_backlog_bytes` no longer reports a
   standby as fully caught up when it cannot read the flushed position.
   `GREATEST` ignores a NULL argument rather than returning NULL, so the clamp
