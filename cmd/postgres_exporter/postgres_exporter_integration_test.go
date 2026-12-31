@@ -3514,6 +3514,101 @@ func (s *IntegrationSuite) TestMonitoringDatabaseKeysSelectDatabases(c *C) {
 		Commentf("an include list naming %q collected from %v", chosen, collected))
 }
 
+// TestBothEnginesGatherTogether puts the query engine and the collector
+// engine in one registry, which is what /metrics has always done and what no
+// test did until this one.
+//
+// Every engine test before this registered one engine. TestReplicationCollectorsAgainstServer
+// above creates a replication slot and gathers a registry, but passes
+// Filters{EnablePostgresCollector: true}, and the query engine registers only
+// under EnableAllCollectors or EnableDefaultCollector. So the two never met,
+// and a metric name that both engines publish could not be caught.
+//
+// One got through that way. Renaming the slot collector's subsystem to
+// replication_slots and its boolean to active produced
+// pg_replication_slots_active, which the query engine's builtinMetricMaps had
+// published under that exact name all along. Prometheus refuses to gather two
+// descriptors that share a name and disagree about help, so every scrape
+// returned an error and dropped one of the two, and which one it dropped
+// varied between scrapes. Five versions of green integration CI said nothing,
+// because the engines were never gathered together.
+//
+// The assertion is deliberately not about slots. Gather returning an error is
+// the general failure, so this catches the next collision as well as the one
+// it was written for. A slot exists while it runs because an empty
+// pg_replication_slots produces no series from either engine, and two
+// conflicting descriptors with no series between them do not conflict.
+func (s *IntegrationSuite) TestBothEnginesGatherTogether(c *C) {
+	dsn := os.Getenv("DATA_SOURCE_NAME")
+	c.Assert(dsn, Not(Equals), "")
+
+	admin, err := NewServer(strings.Split(dsn, ",")[0])
+	c.Assert(err, IsNil)
+	defer admin.Close()
+
+	const slot = "both_engines_slot"
+	cleanup := func() {
+		_, _ = admin.db.Exec(`SELECT pg_drop_replication_slot($1)`, slot)
+	}
+	cleanup()
+	defer cleanup()
+
+	_, err = admin.db.Exec(`SELECT pg_create_physical_replication_slot($1, true)`, slot)
+	c.Assert(err, IsNil)
+
+	limits := budget.Defaults()
+	registry, _, err := makeRegistry(context.Background(), strings.Split(dsn, ","),
+		semaphore.NewWeighted(limits.Connections), map[string]prometheus.Collector{},
+		Filters{EnableDefaultCollector: true, EnablePostgresCollector: true}, limits,
+		querycache.New(), NewStores(), dbselect.Absent(), dbselect.Absent())
+	c.Assert(err, IsNil)
+
+	families, err := registry.Gather()
+	c.Assert(err, IsNil, Commentf("the two engines cannot be gathered together, which is what every scrape does. A name published by both under different help or different labels does this"))
+
+	byName := map[string]*dto.MetricFamily{}
+	for _, f := range families {
+		byName[f.GetName()] = f
+	}
+
+	// Both engines actually ran. Without this the test would pass on a
+	// registry that gathered nothing, which is the shape of a check that
+	// cannot fail.
+	_, ok := byName["pg_scrape_collector_success"]
+	c.Assert(ok, Equals, true, Commentf("the collector engine produced nothing, so a clean gather proves nothing"))
+	_, ok = byName["pg_exporter_scrapes_total"]
+	c.Assert(ok, Equals, true, Commentf("the query engine produced nothing, so a clean gather proves nothing"))
+
+	// The slot family is the collector's, with the collector's labels. If the
+	// query engine were still publishing this name, the label set here would
+	// be the other one.
+	active, ok := byName["pg_replication_slots_active"]
+	c.Assert(ok, Equals, true, Commentf("a slot exists and nothing published whether it is active"))
+	var seen bool
+	for _, m := range active.GetMetric() {
+		labels := map[string]string{}
+		for _, l := range m.GetLabel() {
+			labels[l.GetName()] = l.GetValue()
+		}
+		if labels["slot_name"] != slot {
+			continue
+		}
+		seen = true
+		c.Check(labels["slot_type"], Equals, "physical")
+		// A physical slot belongs to no database and runs no output plugin.
+		// Empty is how Prometheus says a label does not apply. "unknown"
+		// would claim the exporter failed to read something that was not
+		// there to read.
+		c.Check(labels["datname"], Equals, "",
+			Commentf("a physical slot was given a database"))
+		c.Check(labels["plugin"], Equals, "",
+			Commentf("a physical slot was given an output plugin"))
+		c.Check(m.GetGauge().GetValue(), Equals, float64(0),
+			Commentf("nothing is consuming this slot, so it is not active"))
+	}
+	c.Check(seen, Equals, true, Commentf("the slot this test created is missing"))
+}
+
 // TestReplicationCollectorsAgainstServer covers the collectors written to take
 // the remaining built-in metrics out of the query engine.
 //
@@ -3618,20 +3713,163 @@ func (s *IntegrationSuite) TestReplicationCollectorsAgainstServer(c *C) {
 	}
 	c.Check(seen, Equals, true, Commentf("the publication this test created is missing"))
 
-	// And the slot has a restart position now.
-	restart, ok := byName["pg_replication_slots_restart_lsn_bytes"]
-	c.Assert(ok, Equals, true, Commentf("the slot has a restart position and nothing published it"))
+	// And the slot is holding log now.
+	restart, ok := byName["pg_replication_slots_retained_wal_bytes"]
+	c.Assert(ok, Equals, true, Commentf("the slot is holding write-ahead log and nothing published how much"))
 	seen = false
 	for _, m := range restart.GetMetric() {
 		for _, l := range m.GetLabel() {
 			if l.GetName() == "slot_name" && l.GetValue() == slot {
 				seen = true
 				c.Check(m.GetGauge().GetValue() > 0, Equals, true,
-					Commentf("the restart position is %v", m.GetGauge().GetValue()))
+					Commentf("the slot is holding %v bytes, which should be above zero", m.GetGauge().GetValue()))
 			}
 		}
 	}
 	c.Check(seen, Equals, true, Commentf("the slot this test created is missing"))
+}
+
+// TestSlotDistancesMatchTheServer checks the contract the distance conversion
+// introduced, against a real server rather than against rows a fixture wrote.
+//
+// The collector asks PostgreSQL for two subtractions instead of publishing
+// three absolute positions for a query to subtract later. A unit test with
+// sqlmock proves the scan and the labels, but its rows come from the test, so
+// it cannot show that the SQL measures what the catalogue says it measures.
+//
+// This also covers a logical slot, which nothing else here does. Until the
+// fixture gained wal_level=logical, every slot in every test was physical,
+// which is the kind that has no database, no plugin and no confirmed flush
+// position. Three of the collector's four labels and one of its three metrics
+// had never been seen against a server.
+func (s *IntegrationSuite) TestSlotDistancesMatchTheServer(c *C) {
+	dsn := os.Getenv("DATA_SOURCE_NAME")
+	c.Assert(dsn, Not(Equals), "")
+
+	admin, err := NewServer(strings.Split(dsn, ",")[0])
+	c.Assert(err, IsNil)
+	defer admin.Close()
+
+	var walLevel string
+	c.Assert(admin.db.QueryRow(`SHOW wal_level`).Scan(&walLevel), IsNil)
+	c.Assert(walLevel, Equals, "logical",
+		Commentf("this test needs to create a logical slot and the server is running wal_level=%s. "+
+			"docker-compose.yml sets it, so either that setting was dropped or this ran "+
+			"against a server it did not start", walLevel))
+
+	var database string
+	c.Assert(admin.db.QueryRow(`SELECT current_database()`).Scan(&database), IsNil)
+
+	const physical = "distance_physical_slot"
+	const logical = "distance_logical_slot"
+	cleanup := func() {
+		_, _ = admin.db.Exec(`SELECT pg_drop_replication_slot($1)`, physical)
+		_, _ = admin.db.Exec(`SELECT pg_drop_replication_slot($1)`, logical)
+	}
+	cleanup()
+	defer cleanup()
+
+	// true reserves write-ahead log immediately, so the physical slot has a
+	// restart position to measure from.
+	_, err = admin.db.Exec(`SELECT pg_create_physical_replication_slot($1, true)`, physical)
+	c.Assert(err, IsNil)
+	_, err = admin.db.Exec(`SELECT pg_create_logical_replication_slot($1, 'pgoutput')`, logical)
+	c.Assert(err, IsNil)
+
+	// Neither slot has a consumer, so restart_lsn and confirmed_flush_lsn stay
+	// where creation put them, and the server's position only moves forward.
+	// Each distance therefore only grows, and reading it on both sides of the
+	// scrape brackets the published value exactly. A tolerance would be a
+	// number chosen until the test passed.
+	distances := func(slot string) (float64, *float64) {
+		var retained float64
+		var backlog *float64
+		row := admin.db.QueryRow(`SELECT
+			pg_current_wal_lsn() - restart_lsn,
+			pg_current_wal_lsn() - confirmed_flush_lsn
+		FROM pg_replication_slots WHERE slot_name = $1`, slot)
+		c.Assert(row.Scan(&retained, &backlog), IsNil)
+		return retained, backlog
+	}
+
+	physicalBefore, physicalBacklogBefore := distances(physical)
+	logicalBefore, logicalBacklogBefore := distances(logical)
+	c.Assert(physicalBacklogBefore, IsNil,
+		Commentf("the server gave a physical slot a confirmed flush position, which is the "+
+			"premise of the absence this test checks"))
+	c.Assert(logicalBacklogBefore, Not(IsNil),
+		Commentf("the logical slot has no confirmed flush position, so there is no backlog to compare against"))
+
+	limits := budget.Defaults()
+	registry, _, err := makeRegistry(context.Background(), strings.Split(dsn, ","),
+		semaphore.NewWeighted(limits.Connections), map[string]prometheus.Collector{},
+		Filters{EnablePostgresCollector: true}, limits, querycache.New(), NewStores(),
+		dbselect.Absent(), dbselect.Absent())
+	c.Assert(err, IsNil)
+	families, err := registry.Gather()
+	c.Assert(err, IsNil)
+
+	physicalAfter, _ := distances(physical)
+	logicalAfter, logicalBacklogAfter := distances(logical)
+	c.Assert(logicalBacklogAfter, Not(IsNil))
+
+	byName := map[string]*dto.MetricFamily{}
+	for _, f := range families {
+		byName[f.GetName()] = f
+	}
+	sample := func(metric, slot string) (float64, map[string]string, bool) {
+		family, ok := byName[metric]
+		if !ok {
+			return 0, nil, false
+		}
+		for _, m := range family.GetMetric() {
+			labels := map[string]string{}
+			for _, l := range m.GetLabel() {
+				labels[l.GetName()] = l.GetValue()
+			}
+			if labels["slot_name"] == slot {
+				return m.GetGauge().GetValue(), labels, true
+			}
+		}
+		return 0, nil, false
+	}
+
+	const retainedMetric = "pg_replication_slots_retained_wal_bytes"
+	const backlogMetric = "pg_replication_slots_flush_backlog_bytes"
+
+	got, labels, ok := sample(retainedMetric, physical)
+	c.Assert(ok, Equals, true, Commentf("%s is missing for the physical slot", retainedMetric))
+	c.Check(got >= physicalBefore && got <= physicalAfter, Equals, true,
+		Commentf("the collector published %v bytes retained, and the server said between %v and %v "+
+			"on either side of the scrape. A value outside that window is not the subtraction "+
+			"the catalogue describes", got, physicalBefore, physicalAfter))
+	c.Check(labels["slot_type"], Equals, "physical")
+	c.Check(labels["datname"], Equals, "",
+		Commentf("a physical slot belongs to no database, and %q says it belongs to one", labels["datname"]))
+	c.Check(labels["plugin"], Equals, "",
+		Commentf("a physical slot runs no output plugin, and %q says it runs one", labels["plugin"]))
+
+	_, _, ok = sample(backlogMetric, physical)
+	c.Check(ok, Equals, false,
+		Commentf("%s was published for a physical slot, which has no confirmed flush position. "+
+			"Whatever number it carries was invented", backlogMetric))
+
+	got, labels, ok = sample(retainedMetric, logical)
+	c.Assert(ok, Equals, true, Commentf("%s is missing for the logical slot", retainedMetric))
+	c.Check(got >= logicalBefore && got <= logicalAfter, Equals, true,
+		Commentf("the collector published %v bytes retained for the logical slot, and the server "+
+			"said between %v and %v", got, logicalBefore, logicalAfter))
+	c.Check(labels["slot_type"], Equals, "logical")
+	c.Check(labels["datname"], Equals, database,
+		Commentf("the logical slot belongs to %q and the collector labelled it %q", database, labels["datname"]))
+	c.Check(labels["plugin"], Equals, "pgoutput")
+
+	got, _, ok = sample(backlogMetric, logical)
+	c.Assert(ok, Equals, true,
+		Commentf("the logical slot has a confirmed flush position and %s is absent", backlogMetric))
+	c.Check(got >= *logicalBacklogBefore && got <= *logicalBacklogAfter, Equals, true,
+		Commentf("the collector published a flush backlog of %v bytes, and the server said between "+
+			"%v and %v", got, *logicalBacklogBefore, *logicalBacklogAfter))
 }
 
 // TestPublicationCollectorCoversEveryDatabase is the scope claim, which the

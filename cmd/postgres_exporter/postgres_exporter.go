@@ -237,8 +237,8 @@ var builtinMetricMaps = map[string]intermediateMetricMap{
 			"sync_priority":    {DISCARD, "Priority of this standby server for being chosen as the synchronous standby", nil, nil},
 			"sync_state":       {DISCARD, "Synchronous state of this standby server", nil, nil},
 			// slot_name is not a column of pg_stat_replication. It belongs to
-			// pg_replication_slots, which the namespace below reads, and
-			// declaring it here gave every sample of this namespace a
+			// pg_replication_slots, which the replication_slots collector
+			// reads, and declaring it here gave every sample of this namespace a
 			// slot_name holding the first column's value, which is the
 			// backend pid. Declared with DISCARD so that the mapping still
 			// records the name, and so that a column of that name appearing
@@ -262,16 +262,6 @@ var builtinMetricMaps = map[string]intermediateMetricMap{
 			"write_lag":                {DISCARD, "Time elapsed between flushing recent WAL locally and receiving notification that this standby server has written it (but not yet flushed it or applied it). This can be used to gauge the delay that synchronous_commit level remote_write incurred while committing if this server was configured as a synchronous standby.", nil, semver.MustParseRange(">=10.0.0")},
 			"flush_lag":                {DISCARD, "Time elapsed between flushing recent WAL locally and receiving notification that this standby server has written and flushed it (but not yet applied it). This can be used to gauge the delay that synchronous_commit level remote_flush incurred while committing if this server was configured as a synchronous standby.", nil, semver.MustParseRange(">=10.0.0")},
 			"replay_lag":               {DISCARD, "Time elapsed between flushing recent WAL locally and receiving notification that this standby server has written, flushed and applied it. This can be used to gauge the delay that synchronous_commit level remote_apply incurred while committing if this server was configured as a synchronous standby.", nil, semver.MustParseRange(">=10.0.0")},
-		},
-		master:       true,
-		cacheSeconds: 0,
-	},
-	"pg_replication_slots": {
-		columnMappings: map[string]ColumnMapping{
-			"slot_name":       {LABEL, "Name of the replication slot", nil, nil},
-			"database":        {LABEL, "Name of the database", nil, nil},
-			"active":          {GAUGE, "Flag indicating if the slot is active", nil, nil},
-			"pg_wal_lsn_diff": {GAUGE, "Replication lag in bytes", nil, nil},
 		},
 		master:       true,
 		cacheSeconds: 0,

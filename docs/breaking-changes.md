@@ -33,8 +33,8 @@ name that says what it is rather than that it came from a file.
 | `pg_custom_publication_pubdelete` | `pg_publication_pubdelete` |
 | `pg_custom_stat_activity_walsender_backend_start_unix` | `pg_stat_activity_walsender_backend_start_seconds` |
 | `pg_custom_replication_slots_active` | `pg_replication_slots_active` |
-| `pg_custom_replication_slots_restart_lsn_bytes` | `pg_replication_slots_restart_lsn_bytes` |
-| `pg_custom_replication_slots_confirmed_flush_lsn_bytes` | `pg_replication_slots_confirmed_flush_lsn_bytes` |
+| `pg_custom_replication_slots_restart_lsn_bytes` | `pg_replication_slots_retained_wal_bytes` |
+| `pg_custom_replication_slots_confirmed_flush_lsn_bytes` | `pg_replication_slots_flush_backlog_bytes` |
 | `pg_custom_database_size_custom_bytes` | `pg_database_size_bytes` |
 | `pg_custom_stat_wal_receiver_latest_end_lsn_bytes` | removed, see below |
 | `pg_custom_stat_wal_receiver_latest_end_time_seconds` | `pg_stat_wal_receiver_latest_end_time_seconds` |
@@ -179,6 +179,12 @@ So `pg_custom_replication_slots_active{plugin="",slot_type="physical"}` becomes
 That is a series identity change on every physical slot on every cluster, in
 the same way the publication `datname` label is above. Added 2026-12-15: this
 difference was missed when the 24 metrics were enumerated.
+
+Undone 2026-12-31. The collector publishes an empty `plugin` on a physical
+slot again, which is what the retired file published, so this entry describes
+a difference that existed between 2026-12-15 and 2026-12-31 and no longer
+does. A physical slot runs no output plugin, and `unknown` said the exporter
+had failed to read one rather than that there was none to read.
 
 #### Two subscription metrics are new
 
@@ -570,6 +576,15 @@ each is something a dashboard or an alert can be reading today.
 | `pg_stat_wal_receiver_last_msg_receipt_time` | `pg_stat_wal_receiver_last_msg_receipt_time_seconds` |
 | `pg_stat_wal_receiver_latest_end_time` | `pg_stat_wal_receiver_latest_end_time_seconds` |
 
+Updated 2026-12-31. Three of the names in the right-hand column lasted a day.
+`pg_replication_slots_current_wal_lsn_bytes`,
+`pg_replication_slots_confirmed_flush_lsn_bytes` and
+`pg_replication_slots_restart_lsn_bytes` are absolute log positions, and the
+section below replaces all three with two distances computed in PostgreSQL.
+Anyone migrating from the left-hand column should read that section rather
+than this table, which records what happened on 2026-12-30 and not where the
+measurement ended up.
+
 A metric here is named for the view and the column it reads. The slot names
 broke that four ways at once. The subsystem was `replication_slot` and every
 metric name then began with `slot_`, so the published name said `slot` twice
@@ -618,6 +633,140 @@ appears anywhere in that repository, in a dashboard or an alerting template.
 The search was run over the `pmm` checkout, where `pg_up` matches 57 files,
 so it does reach the dashboards.
 
+## The slot metrics leave the query engine, 2026-12-31
+
+The `pg_replication_slots` namespace is removed from the query engine's
+built-in maps, which is the standing decision of 2026-11-21 that the query
+engine collects no built-in metric at all, applied to one namespace.
+
+Doing it now rather than in turn is a defect fix. On 2026-12-30 the collector
+was renamed to publish `pg_replication_slots_active`, and the query engine's
+namespace had been publishing a metric of that exact name all along, with
+different labels and different help. Prometheus refuses to gather two
+descriptors that share a name and disagree, so from that rename until this
+change every scrape of a server with at least one replication slot returned a
+gather error and dropped one of the two series. Which one it dropped varied
+between scrapes. Nothing surfaced it: `pg_exporter_last_scrape_error` stayed
+at 0 and the only trace was a log line.
+
+### What goes
+
+| metric | what happens to it |
+| --- | --- |
+| `pg_replication_slots_pg_wal_lsn_diff` | renamed to `pg_replication_slots_retained_wal_bytes`, which the collector computes the same way, in PostgreSQL, and publishes on standbys too. The first draft of this entry said to subtract two published positions instead, which is not the same number above 2^53 bytes of log and is why those positions no longer exist |
+| `pg_replication_slots_active` | the duplicate copy goes. The collector publishes this name, and did before this change |
+
+The `server` label the query engine added goes with them. A query that pinned
+it stops matching. A query that did not stops returning two answers for one
+slot.
+
+### The labels change
+
+The collector gains `datname`, which is the database a logical slot belongs
+to. The query engine's copy called it `database`. The collector calls it
+`datname` because that is the name every other collector here uses for the
+database a sample describes, so slot series now join onto
+`pg_stat_database_*` and the rest without a `label_replace` in the way.
+
+`datname` is empty on a physical slot, which belongs to no database, and
+`plugin` is empty there too, which reverts the change recorded above.
+Prometheus treats an empty label value as the label being absent, so a query
+matching `datname="somedb"` sees logical slots only, which is the set that
+has a database.
+
+Measured on PostgreSQL 19 with one slot of each kind:
+
+```
+pg_replication_slots_active{datname="",plugin="",slot_name="physlot2",slot_type="physical"} 0
+pg_replication_slots_active{datname="postgres",plugin="pgoutput",slot_name="logslot",slot_type="logical"} 0
+```
+
+### Three positions become two distances
+
+The collector published the server's current log position, the slot's
+confirmed-flush position and its restart position, each as a byte offset from
+the start of the log. All three are gone. Two distances replace them, both
+computed in PostgreSQL:
+
+| metric | what it is |
+| --- | --- |
+| `pg_replication_slots_retained_wal_bytes` | the log the slot is holding, from the server's current position back to the oldest position the slot still needs |
+| `pg_replication_slots_flush_backlog_bytes` | the log the consumer has not confirmed, from the server's current position back to the last position it confirmed |
+
+This applies a decision of 2026-12-12 that this collector never received. The
+exporter does not keep absolute log positions to derive rates, it publishes
+the byte distance, computed in SQL. PR #59 applied that to the WAL receiver
+and removed three absolute positions there. These were the three that were
+left.
+
+The reason is not consistency. An absolute position is a byte offset from the
+start of the log, and once a server has written 2^53 bytes, float64 cannot
+represent every byte, so a distance worked out by subtracting two published
+positions loses bytes. Measured on PostgreSQL 19, with a true 255 byte gap:
+
+```
+lifetime WAL written   PostgreSQL says   subtracting positions gives
+up to 4 PB             255               255
+8 PB                   255               256
+2 EB                   255               0
+```
+
+PostgreSQL subtracts `pg_lsn` values in exact arithmetic, and the small result
+converts to float64 without loss, so a distance computed in SQL has no such
+limit at any log position.
+
+### Rewriting a query
+
+```
+# before
+pg_replication_slots_current_wal_lsn_bytes - pg_replication_slots_restart_lsn_bytes
+# after
+pg_replication_slots_retained_wal_bytes
+
+# before
+pg_replication_slots_current_wal_lsn_bytes - pg_replication_slots_confirmed_flush_lsn_bytes
+# after
+pg_replication_slots_flush_backlog_bytes
+```
+
+The absences carry over. `flush_backlog_bytes` is absent wherever
+`confirmed_flush_lsn_bytes` was, which is every physical slot and any logical
+slot nothing has consumed from. Both are absent on a standby in archive
+recovery, which receives nothing and so has no position to measure from, and
+that is where the old `current_wal_lsn_bytes` was absent.
+
+The server's current log position is no longer published by this collector,
+and no other collector publishes it. The query engine still does, as
+`pg_stat_replication_pg_current_wal_lsn_bytes`, so nothing breaks today.
+
+Removing it from here is right. It describes the server, not a slot, and this
+collector repeated it on every slot row. The consequence is further off. When
+the `pg_stat_replication` namespace is retired in its turn, that position goes
+with it, and then a standby's byte lag cannot be computed on a primary at all,
+because the `stat_replication` collector publishes each standby's write, flush
+and replay positions and the distance needs the primary's current position to
+subtract from.
+
+So that retirement has a prerequisite. The `stat_replication` collector holds
+the same three absolute positions this one just lost, and the same decision of
+2026-12-12 applies to it unchanged. Converting it to three distances computed
+in PostgreSQL removes the need for the primary's position, and removes the
+float64 limit described above wherever a server has written more than 2^53
+bytes of log. That is a compatibility change on three more published metrics
+and is not made here. It is recorded against `pg_stat_replication` in
+[metric-migration.md](metric-migration.md).
+
+### What `active` means
+
+Worth stating here because the name invites a wrong reading. It is 1 when a
+consumer is connected to the slot at that instant and 0 otherwise. It is not
+a health signal and not a validity signal, and 0 is the state to act on, not
+the quiet one: a slot whose consumer has gone away keeps retaining
+write-ahead log that nothing will ever confirm.
+
+Measured on 19 by attaching `pg_receivewal` to a physical slot and killing
+it. `active` went 0, then 1, then 0, while `restart_lsn` stayed where it was
+and the log held behind the slot grew to 7846 kB.
 ## queries-lr.yaml is removed, 2026-12-31
 
 The last of the three shipped query files. It published 28 metrics across
@@ -698,7 +847,7 @@ one.
 | metric | when it is now absent | what it published before |
 | --- | --- | --- |
 | `pg_replication_lag_seconds` | on a standby that has replayed no transaction yet, which includes a standby in archive recovery that has replayed nothing | 0, the same number a caught-up standby publishes |
-| `pg_replication_slots_current_wal_lsn_bytes` | on a standby in archive recovery, where the server reports no received position | 0, the start of the log, so the distance from a slot's restart position came out hugely negative |
+| `pg_replication_slots_retained_wal_bytes`, `_flush_backlog_bytes` | on a standby in archive recovery, where the server reports no received position to measure from | 0, the start of the log, so the distance from a slot's restart position came out hugely negative. These two replaced the published positions on 2026-12-31 and the absence carries over to them |
 | `pg_replication_slots_active` | where the server did not answer, which the documentation says does not happen | 0, the same number an inactive slot gets |
 | `pg_stat_user_tables_last_vacuum`, `_last_autovacuum`, `_last_analyze`, `_last_autoanalyze` | on a table the operation has never run on, and on any table after its statistics are reset | the Unix epoch, dating the vacuum to the first of January 1970 |
 

@@ -3,6 +3,12 @@ services:
   postgresql:
     image: ${POSTGRESQL_IMAGE:-postgres}
     container_name: postgres_exporter_postgresql
+    # Logical decoding, so the integration tests can create a logical
+    # replication slot. datname, plugin and the flush backlog exist only on
+    # logical slots, and on the default wal_level of replica none of that
+    # path is reachable against a real server. logical is a superset of
+    # replica, so every other test sees what it saw before.
+    command: postgres -c wal_level=logical
     ports:
       - 127.0.0.1:5432:5432
     environment:
