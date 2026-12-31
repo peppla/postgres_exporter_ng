@@ -89,9 +89,9 @@ func walReceiverRow(t *testing.T, slotName, upstreamNode, replayBacklog interfac
 var walReceiverMeasurements = []string{
 	"pg_stat_wal_receiver_receive_start_tli",
 	"pg_stat_wal_receiver_received_tli",
-	"pg_stat_wal_receiver_last_msg_send_time",
-	"pg_stat_wal_receiver_last_msg_receipt_time",
-	"pg_stat_wal_receiver_latest_end_time",
+	"pg_stat_wal_receiver_last_msg_send_time_seconds",
+	"pg_stat_wal_receiver_last_msg_receipt_time_seconds",
+	"pg_stat_wal_receiver_latest_end_time_seconds",
 	"pg_stat_wal_receiver_replay_backlog_bytes",
 }
 

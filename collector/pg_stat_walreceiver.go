@@ -50,19 +50,19 @@ var (
 		prometheus.Labels{},
 	)
 	statWalReceiverLastMsgSendTime = prometheus.NewDesc(
-		prometheus.BuildFQName(namespace, statWalReceiverSubsystem, "last_msg_send_time"),
+		prometheus.BuildFQName(namespace, statWalReceiverSubsystem, "last_msg_send_time_seconds"),
 		"Send time of last message received from origin WAL sender",
 		labelCats,
 		prometheus.Labels{},
 	)
 	statWalReceiverLastMsgReceiptTime = prometheus.NewDesc(
-		prometheus.BuildFQName(namespace, statWalReceiverSubsystem, "last_msg_receipt_time"),
+		prometheus.BuildFQName(namespace, statWalReceiverSubsystem, "last_msg_receipt_time_seconds"),
 		"Send time of last message received from origin WAL sender",
 		labelCats,
 		prometheus.Labels{},
 	)
 	statWalReceiverLatestEndTime = prometheus.NewDesc(
-		prometheus.BuildFQName(namespace, statWalReceiverSubsystem, "latest_end_time"),
+		prometheus.BuildFQName(namespace, statWalReceiverSubsystem, "latest_end_time_seconds"),
 		"Time of last write-ahead log location reported to origin WAL sender",
 		labelCats,
 		prometheus.Labels{},

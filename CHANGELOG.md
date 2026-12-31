@@ -1,5 +1,20 @@
 ## [Unreleased]
 
+* [CHANGE] `queries-mr.yaml` no longer ships. It published three metrics.
+  `pg_postmaster_start_time_seconds` and `pg_database_size_bytes` are
+  published by the `postmaster` and `database` collectors under the same
+  names, so what goes is the second copy, which was the one carrying a
+  `server` label. `pg_replication_lag` is removed, and the measurement is
+  `pg_replication_lag_seconds` from the `replication` collector off Aurora
+  and the `aurora_replication` collector on it. That is a different number as
+  well as a different name: the file reported the age of the last replayed
+  transaction, which grows on an idle primary with nothing behind, and the
+  collector reports zero when the standby has replayed everything it has
+  received. An alert on "lag above a few seconds" stops firing on idle
+  standbys that were never behind. The bookkeeping series labelled
+  `collector="custom_query.mr"` go with the file. `docs/breaking-changes.md`
+  carries the table and the measurement behind it.
+
 * [FEATURE] An `aurora_replication` collector publishes
   `pg_replication_lag_seconds` and `pg_replication_is_replica` on Amazon
   Aurora. The lag comes from `aurora_replica_status()` and the replica flag
@@ -22,6 +37,23 @@
   collector reports, so two series in all. Nothing breaks. A dashboard built
   on `pg_scrape_collector_unsupported` sees one permanent hit it did not see
   before, and `--no-collector.aurora_replication` removes it.
+* [CHANGE] Seven metrics are renamed to match the view and the column they
+  read. The four slot metrics become `pg_replication_slots_active`,
+  `pg_replication_slots_current_wal_lsn_bytes`,
+  `pg_replication_slots_confirmed_flush_lsn_bytes` and
+  `pg_replication_slots_restart_lsn_bytes`. The published name used to say
+  `slot` twice, singularise a plural view, rename the column `active`, and
+  stay silent about three values being distances in bytes while every other
+  byte-of-WAL metric says so. The three WAL receiver timestamps gain the
+  `_seconds` suffix that `pg_stat_subscription` already uses for the same two
+  columns. Six of the seven are published by the exporter this one replaces,
+  so this breaks dashboards reading them, and one PMM panel is affected.
+  `docs/breaking-changes.md` carries the table and names the panel.
+* [CHANGE] `--[no-]collector.replication_slot` is now
+  `--[no-]collector.replication_slots`, because one constant named both the
+  collector and its metrics. The old spelling is an unknown flag and stops
+  the exporter at startup rather than being ignored. A `collect[]` parameter
+  asking for `replication_slot` has to ask for `replication_slots`.
 * [CHANGE] The `statio_user_indexes` collector publishes
   `pg_statio_user_indexes_idx_blks_read` and
   `pg_statio_user_indexes_idx_blks_hit`. Both carried a `_total` suffix
@@ -29,12 +61,17 @@
   is named for the view and the column it reads, and these two read
   `idx_blks_read` and `idx_blks_hit` from `pg_statio_user_indexes`. The same
   two columns on `pg_statio_user_tables` were already published without the
-  suffix, so one spelling now covers both views. Nothing downstream can be
-  reading the old names, because the exporter this one replaces has no
-  `statio_user_indexes` collector and this one keeps it disabled by default.
-  A dashboard carried over from prometheus-community's postgres_exporter with
-  that collector turned on does read them, and `docs/metric-catalog.md` has
-  the current names.
+  suffix, so one spelling now covers both views. The old names are absent
+  from a stock deployment, because the collector is off by default here and
+  was off by default in the exporter this one replaces. That is not the same
+  as nothing reading them. The old exporter carries the collector behind
+  `--collector.statio_user_indexes` and publishes
+  `pg_statio_user_indexes_idx_blks_read_total` and
+  `pg_statio_user_indexes_idx_blks_hit_total` when it is turned on, so anyone
+  who turned it on has queries to migrate, as does a dashboard carried over
+  from prometheus-community's postgres_exporter, which is where both the
+  collector and the names came from. `docs/breaking-changes.md` carries the
+  entry and `docs/metric-catalog.md` has the current names.
 * [BUGFIX] `pg_stat_wal_receiver_replay_backlog_bytes` no longer reports a
   standby as fully caught up when it cannot read the flushed position.
   `GREATEST` ignores a NULL argument rather than returning NULL, so the clamp

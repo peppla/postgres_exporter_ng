@@ -120,12 +120,14 @@ var countersWithoutTotalSuffix = []string{
 	"pg_stat_user_tables_vacuum_count",
 	// Added after this list was written. These two names came from upstream
 	// with the collector, so unlike the rest of this list they were renamed
-	// rather than recorded. Renaming them costs nothing here, because the
-	// exporter this one replaces has no statio_user_indexes collector and
-	// this one keeps it disabled by default, so nothing downstream can be
-	// reading the old name. pg_statio_user_indexes has the columns
-	// idx_blks_read and idx_blks_hit, and the same two columns on
-	// pg_statio_user_tables are published without the suffix too.
+	// rather than recorded. The collector is off by default here and was off
+	// by default in the exporter this one replaces, so a stock deployment
+	// never published either name, which is not the same as nothing reading
+	// them: the old exporter carries the collector behind
+	// --collector.statio_user_indexes. docs/breaking-changes.md is where that
+	// is written down. pg_statio_user_indexes has the columns idx_blks_read
+	// and idx_blks_hit, and the same two columns on pg_statio_user_tables are
+	// published without the suffix too.
 	"pg_statio_user_indexes_idx_blks_hit",
 	"pg_statio_user_indexes_idx_blks_read",
 	"pg_statio_user_tables_heap_blocks_hit",

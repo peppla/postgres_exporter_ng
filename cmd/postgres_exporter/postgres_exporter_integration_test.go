@@ -3619,7 +3619,7 @@ func (s *IntegrationSuite) TestReplicationCollectorsAgainstServer(c *C) {
 	c.Check(seen, Equals, true, Commentf("the publication this test created is missing"))
 
 	// And the slot has a restart position now.
-	restart, ok := byName["pg_replication_slot_slot_restart_lsn"]
+	restart, ok := byName["pg_replication_slots_restart_lsn_bytes"]
 	c.Assert(ok, Equals, true, Commentf("the slot has a restart position and nothing published it"))
 	seen = false
 	for _, m := range restart.GetMetric() {

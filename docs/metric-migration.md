@@ -60,9 +60,9 @@ pg_custom_publication_pubinsert                 ->  pg_publication_pubinsert
 pg_custom_publication_pubupdate                 ->  pg_publication_pubupdate
 pg_custom_publication_pubdelete                 ->  pg_publication_pubdelete
 pg_custom_stat_activity_walsender_backend_start_unix -> pg_stat_activity_walsender_backend_start_seconds
-pg_custom_replication_slots_restart_lsn_bytes   ->  pg_replication_slot_slot_restart_lsn
-pg_custom_replication_slots_active              ->  pg_replication_slot_slot_is_active
-pg_custom_replication_slots_confirmed_flush_lsn_bytes -> pg_replication_slot_slot_confirmed_flush_lsn
+pg_custom_replication_slots_restart_lsn_bytes   ->  pg_replication_slots_restart_lsn_bytes
+pg_custom_replication_slots_active              ->  pg_replication_slots_active
+pg_custom_replication_slots_confirmed_flush_lsn_bytes -> pg_replication_slots_confirmed_flush_lsn_bytes
 ```
 
 ```
@@ -95,7 +95,16 @@ runs a per-query `databases:` list; the Go collectors fan out across the
 selected set and label every sample with `datname` from `current_database()`,
 so adding a database needs no configuration change.
 
-## queries-mr.yaml
+## queries-mr.yaml, removed 2026-12-29
+
+The file no longer ships. These rows stay because they are the only record of
+where its metrics went, and `TestRetiredNamespacesKeepTheirMappingRows` holds
+them here now that there is no file for the drift check to read.
+
+Two of its three namespaces published a name a collector publishes as well,
+so for those the retirement ends a double publication rather than removing a
+measurement. Measured on PostgreSQL 19 with the file enabled: the duplicate
+series carried a `server` label and the collector's did not.
 
 | namespace | replacement | status |
 | --- | --- | --- |

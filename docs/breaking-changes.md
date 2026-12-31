@@ -32,14 +32,14 @@ name that says what it is rather than that it came from a file.
 | `pg_custom_publication_pubupdate` | `pg_publication_pubupdate` |
 | `pg_custom_publication_pubdelete` | `pg_publication_pubdelete` |
 | `pg_custom_stat_activity_walsender_backend_start_unix` | `pg_stat_activity_walsender_backend_start_seconds` |
-| `pg_custom_replication_slots_active` | `pg_replication_slot_slot_is_active` |
-| `pg_custom_replication_slots_restart_lsn_bytes` | `pg_replication_slot_slot_restart_lsn` |
-| `pg_custom_replication_slots_confirmed_flush_lsn_bytes` | `pg_replication_slot_slot_confirmed_flush_lsn` |
+| `pg_custom_replication_slots_active` | `pg_replication_slots_active` |
+| `pg_custom_replication_slots_restart_lsn_bytes` | `pg_replication_slots_restart_lsn_bytes` |
+| `pg_custom_replication_slots_confirmed_flush_lsn_bytes` | `pg_replication_slots_confirmed_flush_lsn_bytes` |
 | `pg_custom_database_size_custom_bytes` | `pg_database_size_bytes` |
 | `pg_custom_stat_wal_receiver_latest_end_lsn_bytes` | removed, see below |
-| `pg_custom_stat_wal_receiver_latest_end_time_seconds` | `pg_stat_wal_receiver_latest_end_time` |
-| `pg_custom_stat_wal_receiver_last_msg_send_time_seconds` | `pg_stat_wal_receiver_last_msg_send_time` |
-| `pg_custom_stat_wal_receiver_last_msg_receipt_time_seconds` | `pg_stat_wal_receiver_last_msg_receipt_time` |
+| `pg_custom_stat_wal_receiver_latest_end_time_seconds` | `pg_stat_wal_receiver_latest_end_time_seconds` |
+| `pg_custom_stat_wal_receiver_last_msg_send_time_seconds` | `pg_stat_wal_receiver_last_msg_send_time_seconds` |
+| `pg_custom_stat_wal_receiver_last_msg_receipt_time_seconds` | `pg_stat_wal_receiver_last_msg_receipt_time_seconds` |
 | `pg_custom_stat_wal_receiver_written_lsn_bytes` | none, by decision, see below |
 | `pg_custom_stat_wal_receiver_lag_bytes` | `pg_stat_wal_receiver_replay_backlog_bytes` |
 | `pg_custom_stat_wal_receiver_lag_time_seconds` | none, by decision, see below |
@@ -165,7 +165,7 @@ and `primary_host`. The collector publishes three, `upstream_host`,
 way the publication `datname` label does above, so
 `pg_custom_stat_wal_receiver_latest_end_time_seconds{primary_host="db1",status="streaming"}`
 becomes
-`pg_stat_wal_receiver_latest_end_time{upstream_host="db1",slot_name="",status="streaming"}`,
+`pg_stat_wal_receiver_latest_end_time_seconds{upstream_host="db1",slot_name="",status="streaming"}`,
 and `slot_name` is empty on a standby streaming without a replication slot.
 
 #### The `plugin` label changes value on every physical replication slot
@@ -175,7 +175,7 @@ logical slot has an output plugin. The query engine renders a NULL label as
 the empty string. The collector substitutes `unknown`.
 
 So `pg_custom_replication_slots_active{plugin="",slot_type="physical"}` becomes
-`pg_replication_slot_slot_is_active{plugin="unknown",slot_type="physical"}`.
+`pg_replication_slots_active{plugin="unknown",slot_type="physical"}`.
 That is a series identity change on every physical slot on every cluster, in
 the same way the publication `datname` label is above. Added 2026-12-15: this
 difference was missed when the 24 metrics were enumerated.
@@ -227,6 +227,10 @@ publishes `pg_postmaster_uptime_seconds`. It was in no document and in no
 drift check until then. It is not affected by this change either, and it keeps
 shipping. `docs/metric-migration.md` now carries its row.
 
+Corrected 2026-12-29. `queries-mr.yaml` has since been audited and removed,
+with its own section below. Two files ship now, `queries-lr.yaml` and
+`queries-postgres-uptime.yml`.
+
 ## The WAL receiver positions, 2026-12-12
 
 Three metrics were removed and three changed type. Nothing replaces the three
@@ -240,9 +244,9 @@ that went.
 
 | type corrected | was | is |
 | --- | --- | --- |
-| `pg_stat_wal_receiver_latest_end_time` | counter | gauge |
-| `pg_stat_wal_receiver_last_msg_send_time` | counter | gauge |
-| `pg_stat_wal_receiver_last_msg_receipt_time` | counter | gauge |
+| `pg_stat_wal_receiver_latest_end_time_seconds` | counter | gauge |
+| `pg_stat_wal_receiver_last_msg_send_time_seconds` | counter | gauge |
+| `pg_stat_wal_receiver_last_msg_receipt_time_seconds` | counter | gauge |
 
 The three positions were published as counters after being taken modulo 2^52.
 A wrap was indistinguishable from a counter reset, so `rate()` over one of them
@@ -325,6 +329,10 @@ pg_statio_user_tables_tidx_blks_read   ->  pg_statio_user_tables_tidx_blocks_rea
 pg_replication_lag                     ->  pg_replication_lag_seconds
 ```
 
+Updated 2026-12-29. The last pair has happened. `queries-mr.yaml` is removed,
+so nothing publishes `pg_replication_lag` any more. The eight above it are
+still pending, because `queries-lr.yaml` still ships.
+
 ## Twenty families stop being published twice
 
 Twenty metric families are published by both engines today, under one name,
@@ -376,14 +384,14 @@ the collector publishes nothing.
 
 ## The confirmed flush position is published for inactive slots
 
-`pg_replication_slot_slot_confirmed_flush_lsn` was published only for an
+`pg_replication_slots_confirmed_flush_lsn_bytes` was published only for an
 active slot. An inactive slot is the case an operator cares about, because it
 is the one holding write-ahead log that nothing will confirm, so it is
 published for every slot now.
 
 More series appear, one per inactive slot. A query that assumed the presence
 of this metric meant the slot was active has to read
-`pg_replication_slot_slot_is_active` instead.
+`pg_replication_slots_active` instead.
 
 ## collect[] selects collectors at a different level
 
@@ -505,6 +513,95 @@ paragraph describes is real and applies to database-scoped collectors.
 
 The custom-query engine is unchanged.
 
+## Two index I/O counters lose the _total suffix, 2026-12-31
+
+| old | new |
+| --- | --- |
+| `pg_statio_user_indexes_idx_blks_read_total` | `pg_statio_user_indexes_idx_blks_read` |
+| `pg_statio_user_indexes_idx_blks_hit_total` | `pg_statio_user_indexes_idx_blks_hit` |
+
+A metric here is named for the view and the column it reads. These two read
+`idx_blks_read` and `idx_blks_hit` from `pg_statio_user_indexes`, and the same
+two columns on `pg_statio_user_tables` were already published without the
+suffix, so one spelling now covers both views.
+
+The `statio_user_indexes` collector is off by default here and was off by
+default in the exporter this one replaces, so a stock deployment never
+published either name. That is not the same as nothing reading them. The old
+exporter carries the collector behind `--collector.statio_user_indexes`, and
+anyone who turned it on has queries to migrate.
+
+Nothing in PMM reads either name. The search covered its dashboards and
+alerting templates, and `pg_up` matches 57 files in the same tree, so it does
+reach them.
+
+The names were not chosen here. They arrived from prometheus-community's
+postgres_exporter along with the collector, so a dashboard carried over from
+there reads them too.
+
+## Seven metrics are renamed to match their columns, 2026-12-31
+
+Each one is published by a Go collector in the exporter this one replaces, so
+each is something a dashboard or an alert can be reading today.
+
+| old | new |
+| --- | --- |
+| `pg_replication_slot_slot_is_active` | `pg_replication_slots_active` |
+| `pg_replication_slot_slot_current_wal_lsn` | `pg_replication_slots_current_wal_lsn_bytes` |
+| `pg_replication_slot_slot_confirmed_flush_lsn` | `pg_replication_slots_confirmed_flush_lsn_bytes` |
+| `pg_replication_slot_slot_restart_lsn` | `pg_replication_slots_restart_lsn_bytes` |
+| `pg_stat_wal_receiver_last_msg_send_time` | `pg_stat_wal_receiver_last_msg_send_time_seconds` |
+| `pg_stat_wal_receiver_last_msg_receipt_time` | `pg_stat_wal_receiver_last_msg_receipt_time_seconds` |
+| `pg_stat_wal_receiver_latest_end_time` | `pg_stat_wal_receiver_latest_end_time_seconds` |
+
+A metric here is named for the view and the column it reads. The slot names
+broke that four ways at once. The subsystem was `replication_slot` and every
+metric name then began with `slot_`, so the published name said `slot` twice
+and the second one carried nothing. The view is `pg_replication_slots`,
+plural, and the subsystem singularised it. The column `active` was published
+as `slot_is_active`. And three of the four are distances in bytes, which the
+collector already computes as `confirmed_flush_lsn - '0/0'`, while none of
+their names said so and the other six byte-of-WAL metrics in the catalogue
+all do.
+
+`pg_replication_slot_slot_restart_lsn` is new here and the old exporter never
+published it, so only the first three slot rows break an existing dashboard.
+
+The three timestamps are seconds since the epoch. `pg_stat_subscription`
+reads the same two columns, `last_msg_send_time` and `last_msg_receipt_time`,
+and publishes them with `_seconds`. One exporter should not spell one column
+two ways, and `pg_postmaster_start_time_seconds` ships under that spelling
+and cannot change, so the three without the suffix are the ones that move.
+
+### The flag moves with the metrics
+
+`replication_slot` named the collector as well as the metrics, so
+`--[no-]collector.replication_slot` is now
+`--[no-]collector.replication_slots`, and a `collect[]` parameter asking for
+`replication_slot` has to ask for `replication_slots`.
+
+The old spelling is a startup error rather than a setting that is quietly
+ignored:
+
+```
+pe: error: unknown long flag '--no-collector.replication_slot', try --help
+```
+
+### For the PMM team
+
+One panel reads a renamed metric.
+`dashboards/dashboards/PostgreSQL/PostgreSQL_Replication_Overview.json`
+queries
+
+```
+max by (node_name,slot_name,slot_type) (pg_replication_slot_slot_is_active{...})
+```
+
+and wants `pg_replication_slots_active` instead. No other renamed metric
+appears anywhere in that repository, in a dashboard or an alerting template.
+The search was run over the `pmm` checkout, where `pg_up` matches 57 files,
+so it does reach the dashboards.
+
 ## Zero stops standing in for an unknown value, 2026-12-29
 
 Four places published the number 0 where the server had given no answer. Each
@@ -515,8 +612,8 @@ one.
 | metric | when it is now absent | what it published before |
 | --- | --- | --- |
 | `pg_replication_lag_seconds` | on a standby that has replayed no transaction yet, which includes a standby in archive recovery that has replayed nothing | 0, the same number a caught-up standby publishes |
-| `pg_replication_slot_slot_current_wal_lsn` | on a standby in archive recovery, where the server reports no received position | 0, the start of the log, so the distance from a slot's restart position came out hugely negative |
-| `pg_replication_slot_slot_is_active` | where the server did not answer, which the documentation says does not happen | 0, the same number an inactive slot gets |
+| `pg_replication_slots_current_wal_lsn_bytes` | on a standby in archive recovery, where the server reports no received position | 0, the start of the log, so the distance from a slot's restart position came out hugely negative |
+| `pg_replication_slots_active` | where the server did not answer, which the documentation says does not happen | 0, the same number an inactive slot gets |
 | `pg_stat_user_tables_last_vacuum`, `_last_autovacuum`, `_last_analyze`, `_last_autoanalyze` | on a table the operation has never run on, and on any table after its statistics are reset | the Unix epoch, dating the vacuum to the first of January 1970 |
 
 The lag case came from `GREATEST`, which ignores a NULL argument rather than
@@ -540,6 +637,59 @@ further vacuum followed by `pg_stat_reset`, which clears both again. That is
 what the measurement covers. It is not a statement about every version or
 every way statistics can be lost, so read the count as the place to ask
 rather than as a guarantee derived from the timestamp.
+
+## queries-mr.yaml is removed, 2026-12-29
+
+The file published three metrics. Two of them are names a collector publishes
+as well, so what goes there is the second copy rather than the measurement.
+
+| metric | what happens | where the measurement is now |
+| --- | --- | --- |
+| `pg_replication_lag` | removed | `pg_replication_lag_seconds`, from the `replication` collector off Aurora and the `aurora_replication` collector on it |
+| `pg_postmaster_start_time_seconds` | the duplicate copy goes, the metric stays | the `postmaster` collector, same name, no `server` label |
+| `pg_database_size_bytes` | the duplicate copy goes, the metric stays | the `database` collector, same name and `datname` label, no `server` label |
+
+Measured on PostgreSQL 19, scraping the exporter with the file enabled and
+again without it. With it, `pg_database_size_bytes` arrived twice for each of
+the four databases, once from the collector and once with
+`server="127.0.0.1:5432"` attached, and `pg_postmaster_start_time_seconds`
+arrived twice the same way. Without it, each arrived once, from the
+collector. `pg_replication_lag` arrived only from the file and is the one
+name that stops existing.
+
+The bookkeeping series for the file go with it: everything labelled
+`collector="custom_query.mr"`, which is the per-collector scrape duration,
+error, database counts and `pg_up`.
+
+### The lag is a different number, not only a different name
+
+The file computed the lag from the timestamp of the last replayed transaction
+whenever the server was in recovery. The collector reports zero when the
+standby has caught up. On a caught-up standby with received and replayed
+positions equal, the file reported 0.95 seconds and the collector reported 0,
+both describing the same standby. The file was reporting the age of the last
+transaction it replayed, which grows on an idle primary without anything
+being behind.
+
+An alert on "lag above a few seconds" will stop firing on idle standbys that
+were never behind. That is the point of the change rather than a side effect
+of it.
+
+On Aurora the file selected a second query, and the `aurora_replication`
+collector replaces it. Two differences are recorded in the Aurora section
+below: the file wrapped the lag in `COALESCE(..., 0)` and the collector
+leaves it absent, and the file took the maximum across the cluster where the
+collector publishes the connected instance's own figure.
+
+### What to change
+
+A dashboard or alert using `pg_replication_lag` moves to
+`pg_replication_lag_seconds` and should have its threshold rechecked, because
+the number means something else.
+
+A query that pinned `server` on the other two stops matching. A query that
+did not pin it stops returning two series per thing and starts returning one,
+so a `sum` over either family halves. It was double before.
 
 ## Where each of these lands
 
