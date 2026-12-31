@@ -54,6 +54,27 @@
   collector and its metrics. The old spelling is an unknown flag and stops
   the exporter at startup rather than being ignored. A `collect[]` parameter
   asking for `replication_slot` has to ask for `replication_slots`.
+* [CHANGE] `queries-lr.yaml` no longer ships, which was the last of the three
+  query files the exporter carried. It published 28 metrics. Nineteen were
+  already published by the `stat_user_tables` collector under the same name,
+  so what ends for those is a double publication. A query that pinned
+  `server` to the file's value stops matching, and a `sum` over such a family
+  halves, because it was double before. Eight were the `pg_statio_user_tables`
+  `_blks_` names, which the collector spells `_blocks_`. One was
+  `pg_custom_database_size_custom_bytes`, replaced by `pg_database_size_bytes`
+  from the `database` collector. `docs/breaking-changes.md` carries a row for
+  each of the 28.
+* [CHANGE] Nothing the exporter ships publishes a metric beginning
+  `pg_custom_` any more. `queries-lr.yaml` held the last one, so the decision
+  that every `pg_custom_` name disappears is carried out in full. The removal
+  table in `docs/breaking-changes.md` stays, because it is the only record of
+  where those metrics went.
+* [BUGFIX] The last producer of a vacuum timestamp of zero is gone.
+  `queries-lr.yaml` selected `COALESCE(last_vacuum, '1970-01-01Z')` over four
+  columns, so a table that had never been vacuumed was published as the Unix
+  epoch. The collector stopped doing that on 2026-12-29 and the file carried
+  on, so both answers sat on one `/metrics` page under one name. An alert
+  guarding with `> 0` keeps working and now guards against nothing.
 * [BUGFIX] `pg_stat_wal_receiver_replay_backlog_bytes` no longer reports a
   standby as fully caught up when it cannot read the flushed position.
   `GREATEST` ignores a NULL argument rather than returning NULL, so the clamp

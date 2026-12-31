@@ -41,14 +41,14 @@ const migrationPath = "../docs/metric-migration.md"
 // from this list, so its namespace was in no document and no drift check, and
 // a namespace added to it would have stayed invisible.
 var shippedQueryFiles = []string{
-	"../queries-lr.yaml",
 	"../queries-postgres-uptime.yml",
 }
 
 // retiredNamespaces were shipped in a query file that no longer exists:
-// queries-hr.yml, removed on 2026-12-12, and queries-mr.yaml, removed on
-// 2026-12-29. Each was removed once every metric in it had a replacement or a
-// recorded decision not to replace it.
+// queries-hr.yml, removed on 2026-12-12, queries-mr.yaml, removed on
+// 2026-12-29, and queries-lr.yaml, removed on 2026-12-31. Each was removed
+// once every metric in it had a replacement or a recorded decision not to
+// replace it.
 //
 // They are listed here because deleting the file deleted what
 // TestMigrationMappingCoversEveryShippedNamespace reads. Without this list the
@@ -70,6 +70,14 @@ var retiredNamespaces = []string{
 	"pg_replication",
 	"pg_postmaster",
 	"pg_database",
+
+	// queries-lr.yaml. The first two collide with the collectors publishing
+	// the same measurement, which is why nineteen of its metrics were
+	// published twice under one name. The third is the last pg_custom_
+	// namespace that shipped.
+	"pg_stat_user_tables",
+	"pg_statio_user_tables",
+	"pg_custom_database_size_custom",
 }
 
 // retiredMetrics is every metric queries-hr.yml published, recovered from the
@@ -188,6 +196,86 @@ func TestTheRetiredMediumResolutionMetricsAreWrittenDown(t *testing.T) {
 	}
 }
 
+// retiredLRMetrics is every metric queries-lr.yaml published, recovered from
+// the file at the commit before it was deleted.
+//
+// Twenty-eight, and they split three ways. Nineteen are names a collector
+// publishes too, so the retirement ends a double publication. Eight are the
+// statio names the collector spells with blocks rather than blks, so those
+// are renames. One is the last pg_custom_ name that shipped. The table has to
+// say which is which.
+//
+// The list is written out rather than derived, because the file it would be
+// derived from is the thing that is gone.
+var retiredLRMetrics = []string{
+	"pg_stat_user_tables_seq_scan",
+	"pg_stat_user_tables_seq_tup_read",
+	"pg_stat_user_tables_idx_scan",
+	"pg_stat_user_tables_idx_tup_fetch",
+	"pg_stat_user_tables_n_tup_ins",
+	"pg_stat_user_tables_n_tup_upd",
+	"pg_stat_user_tables_n_tup_del",
+	"pg_stat_user_tables_n_tup_hot_upd",
+	"pg_stat_user_tables_n_live_tup",
+	"pg_stat_user_tables_n_dead_tup",
+	"pg_stat_user_tables_n_mod_since_analyze",
+	"pg_stat_user_tables_last_vacuum",
+	"pg_stat_user_tables_last_autovacuum",
+	"pg_stat_user_tables_last_analyze",
+	"pg_stat_user_tables_last_autoanalyze",
+	"pg_stat_user_tables_vacuum_count",
+	"pg_stat_user_tables_autovacuum_count",
+	"pg_stat_user_tables_analyze_count",
+	"pg_stat_user_tables_autoanalyze_count",
+	"pg_statio_user_tables_heap_blks_read",
+	"pg_statio_user_tables_heap_blks_hit",
+	"pg_statio_user_tables_idx_blks_read",
+	"pg_statio_user_tables_idx_blks_hit",
+	"pg_statio_user_tables_toast_blks_read",
+	"pg_statio_user_tables_toast_blks_hit",
+	"pg_statio_user_tables_tidx_blks_read",
+	"pg_statio_user_tables_tidx_blks_hit",
+	"pg_custom_database_size_custom_bytes",
+}
+
+// lrRemovalRow matches a row of the queries-lr.yaml table.
+//
+// Its own shape, for the reason mrRemovalRow has one. The three phrases are
+// the three outcomes, so a row that says something else is not a row this
+// check will accept and a table that lost its second column stops matching.
+var lrRemovalRow = regexp.MustCompile("(?m)^\\| `(pg_[a-z0-9_]+)` \\| (?:the duplicate copy goes|renamed to|replaced by)[^|]*\\|")
+
+// TestTheRetiredLowResolutionMetricsAreWrittenDown is the same check again
+// for queries-lr.yaml, which was removed on 2026-12-31.
+//
+// It is the last of the three. queries-hr.yml, queries-mr.yaml and
+// queries-lr.yaml are all gone, and what each published survives only in
+// docs/breaking-changes.md, which is what these checks hold in place.
+func TestTheRetiredLowResolutionMetricsAreWrittenDown(t *testing.T) {
+	content, err := os.ReadFile(breakingChangesPath)
+	if err != nil {
+		t.Fatalf("reading the breaking changes: %s", err)
+	}
+
+	listed := map[string]bool{}
+	for _, m := range lrRemovalRow.FindAllStringSubmatch(string(content), -1) {
+		listed[m[1]] = true
+	}
+	if len(listed) == 0 {
+		t.Fatal("the queries-lr.yaml table was not found in the breaking changes, so this test proves nothing")
+	}
+
+	for _, name := range retiredLRMetrics {
+		if !listed[name] {
+			t.Errorf("queries-lr.yaml published %s and the breaking changes have no row saying what happened to it. The file is gone, so this row is the only record", name)
+		}
+	}
+
+	if len(retiredLRMetrics) != 28 {
+		t.Fatalf("queries-lr.yaml published 28 metrics and this list has %d, so one of them is unaccounted for", len(retiredLRMetrics))
+	}
+}
+
 // queryFileNamespace is as much of a namespace as this test needs.
 type queryFileNamespace struct {
 	Metrics []map[string]struct {
@@ -253,7 +341,24 @@ func TestMigrationMappingCoversEveryShippedNamespace(t *testing.T) {
 // stops being published the row is describing a migration that is already
 // over.
 func TestRenamedMetricsStillExistOnBothSides(t *testing.T) {
-	renames := map[string]string{
+	// A rename is complete when the file that published the old name is
+	// gone. Both sides can no longer exist, so the check turns around: the
+	// old name must be published by nothing, the new one must still be
+	// published, and both documents must still carry the row. An upgrader
+	// searching for the name their dashboard uses finds it in the documents
+	// or finds nothing at all.
+	//
+	// There is no pending half left. It held these nine while
+	// queries-mr.yaml and queries-lr.yaml still shipped, and both files are
+	// gone, so every rename this exporter makes is complete.
+	// queries-postgres-uptime.yml is the only query file still shipping and
+	// no collector publishes its one metric under any name, so a retirement
+	// cannot rename it. If a shipped file ever again publishes a metric a
+	// collector publishes under a different name, the pending half belongs
+	// back here, checking that both sides exist rather than that one of them
+	// does not.
+	completed := map[string]string{
+		"pg_replication_lag":                    "pg_replication_lag_seconds",
 		"pg_statio_user_tables_heap_blks_hit":   "pg_statio_user_tables_heap_blocks_hit",
 		"pg_statio_user_tables_heap_blks_read":  "pg_statio_user_tables_heap_blocks_read",
 		"pg_statio_user_tables_idx_blks_hit":    "pg_statio_user_tables_idx_blocks_hit",
@@ -262,16 +367,6 @@ func TestRenamedMetricsStillExistOnBothSides(t *testing.T) {
 		"pg_statio_user_tables_toast_blks_read": "pg_statio_user_tables_toast_blocks_read",
 		"pg_statio_user_tables_tidx_blks_hit":   "pg_statio_user_tables_tidx_blocks_hit",
 		"pg_statio_user_tables_tidx_blks_read":  "pg_statio_user_tables_tidx_blocks_read",
-	}
-
-	// A rename is complete when the file that published the old name is
-	// gone. Both sides can no longer exist, so the check turns around: the
-	// old name must be published by nothing, the new one must still be
-	// published, and both documents must still carry the row. An upgrader
-	// searching for the name their dashboard uses finds it in the documents
-	// or finds nothing at all.
-	completed := map[string]string{
-		"pg_replication_lag": "pg_replication_lag_seconds",
 	}
 
 	defs, err := readMetricInventory(".")
@@ -305,15 +400,6 @@ func TestRenamedMetricsStillExistOnBothSides(t *testing.T) {
 		}
 	}
 
-	for from, to := range renames {
-		if !produced[from] {
-			t.Errorf("the mapping lists %s as a query-file metric, and no shipped file produces it any more. If the file was retired, move the pair to the completed map", from)
-		}
-		if !builtIn[to] {
-			t.Errorf("the mapping sends readers of %s to %s, which no collector publishes", from, to)
-		}
-	}
-
 	mapping, err := os.ReadFile(migrationPath)
 	if err != nil {
 		t.Fatalf("reading the migration mapping: %s", err)
@@ -336,7 +422,7 @@ func TestRenamedMetricsStillExistOnBothSides(t *testing.T) {
 		}
 	}
 
-	if len(renames) == 0 || len(completed) == 0 {
+	if len(completed) == 0 {
 		t.Fatal("no renames were checked, so this test proves nothing")
 	}
 }
@@ -364,8 +450,15 @@ func TestBreakingChangesListEveryCustomMetric(t *testing.T) {
 	for _, m := range removalRow.FindAllStringSubmatch(string(content), -1) {
 		listed[m[1]] = true
 	}
-	if len(listed) == 0 {
-		t.Fatal("no removals were found in the breaking changes, so this test proves nothing")
+	// Thirty names when this was written. That is more than the removal
+	// table's own rows, because this pattern also matches pg_custom_ rows in
+	// the other tables of the document, which is how it behaved before this
+	// guard existed. The count is a floor rather than an equality so that
+	// adding a row is not a failure, and a count rather than a presence check
+	// because the table losing most of itself would otherwise read the same
+	// as the table being intact.
+	if len(listed) < 20 {
+		t.Fatalf("the breaking changes list %d pg_custom_ removals, which is too few to be the table, so this test proves nothing", len(listed))
 	}
 
 	var produced int
@@ -397,8 +490,20 @@ func TestBreakingChangesListEveryCustomMetric(t *testing.T) {
 			}
 		}
 	}
-	if produced == 0 {
-		t.Error("no pg_custom_ metrics were found in the shipped query files. If they are all gone, this test and the table it checks can go too")
+	// None is now the right answer. queries-lr.yaml was the last shipped file
+	// producing a pg_custom_ metric and it went on 2026-12-31, which
+	// completes the decision of 2026-11-21 that every pg_custom_ name
+	// disappears.
+	//
+	// The check turns around rather than going away, which is what the
+	// earlier version of this guard invited. The table above is the only
+	// record an upgrader has of where those metrics went, so it still has to
+	// be there, and that is what the row count now holds. A shipped file that
+	// brought a pg_custom_ namespace back would be a reversal of a decision
+	// rather than an oversight, so it fails here rather than passing quietly
+	// because its row happens to exist.
+	if produced != 0 {
+		t.Errorf("a shipped query file produces %d pg_custom_ metrics, and none should: every pg_custom_ name was retired", produced)
 	}
 }
 

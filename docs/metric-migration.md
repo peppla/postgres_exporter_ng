@@ -77,7 +77,7 @@ pg_statio_user_tables_tidx_blks_read   ->  pg_statio_user_tables_tidx_blocks_rea
 pg_replication_lag                     ->  pg_replication_lag_seconds
 ```
 
-## queries-lr.yaml
+## queries-lr.yaml, removed 2026-12-31
 
 | namespace | replacement | status |
 | --- | --- | --- |
@@ -85,10 +85,16 @@ pg_replication_lag                     ->  pg_replication_lag_seconds
 | `pg_statio_user_tables` | the `statio_user_tables` collector | fully covered, under renamed metrics |
 | `pg_custom_database_size_custom` | the `database` collector, as `pg_database_size_bytes` | covered under a different name |
 
-Everything this file produces has a built-in replacement, and nineteen of its
-metrics are published alongside identical built-in ones right now. It is the
-first candidate for retirement, and retiring it is a rename for anything
-reading `_blks_` or `pg_custom_database_size_custom_bytes`.
+The file no longer ships. These rows stay because they are the only record of
+where its metrics went, and `TestRetiredNamespacesKeepTheirMappingRows` holds
+them here now that there is no file for the drift check to read.
+
+Everything it produced had a built-in replacement before it went. Nineteen of
+its metrics were published alongside identical built-in ones, so for those the
+retirement ends a double publication rather than removing a measurement. Eight
+were renames and one, `pg_custom_database_size_custom_bytes`, was the last
+`pg_custom_` name that shipped. `docs/breaking-changes.md` carries the row for
+each of the twenty-eight.
 
 The built-in collectors also do something this file cannot. The query engine
 runs a per-query `databases:` list; the Go collectors fan out across the
