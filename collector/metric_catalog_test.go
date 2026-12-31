@@ -51,11 +51,18 @@ const catalogPath = "../docs/metric-catalog.md"
 // The list exists so that a NEW counter cannot join them quietly. Adding one
 // fails this test, and the fix is normally to name it correctly.
 //
-// There is one reason to extend it. A new member of a family whose existing
-// members all break the convention follows its family, because a single
-// correctly named metric among fourteen wrongly named siblings is harder for
-// someone writing a query than a family that is wrong consistently. Say so
-// against the entry, as n_tup_newpage_upd does.
+// There are two reasons to extend it.
+//
+// A new member of a family whose existing members all break the convention
+// follows its family, because a single correctly named metric among fourteen
+// wrongly named siblings is harder for someone writing a query than a family
+// that is wrong consistently. Say so against the entry, as n_tup_newpage_upd
+// does.
+//
+// A metric also follows the view and the column it reads, which is how this
+// exporter names things. Where that and the _total suffix disagree the column
+// name wins, so a name can be looked up in PostgreSQL's own documentation.
+// Say which column it comes from, as the statio_user_indexes pair does.
 var countersWithoutTotalSuffix = []string{
 	"pg_stat_bgwriter_buffers_alloc",
 	"pg_stat_bgwriter_buffers_backend",
@@ -111,6 +118,18 @@ var countersWithoutTotalSuffix = []string{
 	"pg_stat_user_tables_total_autovacuum_time",
 	"pg_stat_user_tables_total_vacuum_time",
 	"pg_stat_user_tables_vacuum_count",
+	// Added after this list was written. These two names came from upstream
+	// with the collector, so unlike the rest of this list they were renamed
+	// rather than recorded. The collector is off by default here and was off
+	// by default in the exporter this one replaces, so a stock deployment
+	// never published either name, which is not the same as nothing reading
+	// them: the old exporter carries the collector behind
+	// --collector.statio_user_indexes. docs/breaking-changes.md is where that
+	// is written down. pg_statio_user_indexes has the columns idx_blks_read
+	// and idx_blks_hit, and the same two columns on pg_statio_user_tables are
+	// published without the suffix too.
+	"pg_statio_user_indexes_idx_blks_hit",
+	"pg_statio_user_indexes_idx_blks_read",
 	"pg_statio_user_tables_heap_blocks_hit",
 	"pg_statio_user_tables_heap_blocks_read",
 	"pg_statio_user_tables_idx_blocks_hit",
