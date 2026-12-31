@@ -408,8 +408,8 @@ Replication slot positions.
 
 | | |
 | --- | --- |
-| Scope | cluster, `pg_replication_slots` is shared |
-| Labels | `slot_name`, `plugin`, `slot_type` |
+| Scope | cluster, `pg_replication_slots` is shared. `datname` is the database a logical slot belongs to, and is empty for a physical slot, which belongs to none |
+| Labels | `datname`, `slot_name`, `plugin`, `slot_type` |
 | Cardinality | one series per slot, bounded by `max_replication_slots` |
 | Reset | none, LSNs advance and are reset only by recreating a slot |
 | Availability | all versions; `pg_monitor` or superuser. Enabled by default in this exporter. |
@@ -420,7 +420,7 @@ Replication slot positions.
 | `pg_replication_slots_current_wal_lsn_bytes` | gauge | bytes of WAL | 15-19 | The server's current write-ahead log position, as a number. On a standby this is the position received rather than written, and it is absent on a standby in archive recovery, which receives nothing. |
 | `pg_replication_slots_confirmed_flush_lsn_bytes` | gauge | bytes of WAL | 15-19 | The last position the consumer confirmed. The difference from the current position is how far behind the consumer is, which is not the same as how much WAL the slot holds. Omitted for a slot that has no confirmed position, which is every physical slot and any logical slot nothing has consumed from yet. |
 | `pg_replication_slots_restart_lsn_bytes` | gauge | bytes of WAL | 15-19 | The oldest position the slot still needs, which is what retention is measured from. The distance from the current position is how much log the slot is holding on disk, and it is published whether or not the slot is active, because an inactive slot is where it matters. Slots that overlap hold the same segments once, so summing this across slots is not a disk figure. |
-| `pg_replication_slots_active` | gauge | boolean | 15-19 | Whether anything is connected to the slot. An inactive slot still holds WAL. Absent if the server does not answer, which it is documented always to do, so that an unanswered question is not published as the same zero an inactive slot gets. |
+| `pg_replication_slots_active` | gauge | boolean | 15-19 | Whether a consumer is connected to the slot right now. Nothing more: it is not a health or validity signal. An inactive slot still holds WAL, which is the state to act on, because a consumer that has gone away leaves the slot retaining log nothing will ever confirm. Measured on 19 with `pg_receivewal` attached and then killed: `active` went 0, 1, 0 while `restart_lsn` stayed where it was and the held log grew. Absent if the server does not answer, which it is documented always to do, so that an unanswered question is not published as the same zero an inactive slot gets. |
 
 ## stat_activity_autovacuum
 

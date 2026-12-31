@@ -31,9 +31,9 @@ func TestPgReplicationSlotCollectorActive(t *testing.T) {
 
 	inst := &instance{db: db}
 
-	columns := []string{"slot_name", "plugin", "slot_type", "current_wal_lsn", "confirmed_flush_lsn", "restart_lsn", "active"}
+	columns := []string{"database", "slot_name", "plugin", "slot_type", "current_wal_lsn", "confirmed_flush_lsn", "restart_lsn", "active"}
 	rows := sqlmock.NewRows(columns).
-		AddRow("test_slot", "test_decoding", "physical", 5, 3, 2, true)
+		AddRow("testdb", "test_slot", "test_decoding", "logical", 5, 3, 2, true)
 	mock.ExpectQuery(sanitizeQuery(pgReplicationSlotQuery)).WillReturnRows(rows)
 
 	ch := make(chan prometheus.Metric)
@@ -47,10 +47,10 @@ func TestPgReplicationSlotCollectorActive(t *testing.T) {
 	}()
 
 	expected := []MetricResult{
-		{labels: labelMap{"slot_name": "test_slot", "plugin": "test_decoding", "slot_type": "physical"}, value: 5, metricType: dto.MetricType_GAUGE},
-		{labels: labelMap{"slot_name": "test_slot", "plugin": "test_decoding", "slot_type": "physical"}, value: 2, metricType: dto.MetricType_GAUGE},
-		{labels: labelMap{"slot_name": "test_slot", "plugin": "test_decoding", "slot_type": "physical"}, value: 3, metricType: dto.MetricType_GAUGE},
-		{labels: labelMap{"slot_name": "test_slot", "plugin": "test_decoding", "slot_type": "physical"}, value: 1, metricType: dto.MetricType_GAUGE},
+		{labels: labelMap{"datname": "testdb", "slot_name": "test_slot", "plugin": "test_decoding", "slot_type": "logical"}, value: 5, metricType: dto.MetricType_GAUGE},
+		{labels: labelMap{"datname": "testdb", "slot_name": "test_slot", "plugin": "test_decoding", "slot_type": "logical"}, value: 2, metricType: dto.MetricType_GAUGE},
+		{labels: labelMap{"datname": "testdb", "slot_name": "test_slot", "plugin": "test_decoding", "slot_type": "logical"}, value: 3, metricType: dto.MetricType_GAUGE},
+		{labels: labelMap{"datname": "testdb", "slot_name": "test_slot", "plugin": "test_decoding", "slot_type": "logical"}, value: 1, metricType: dto.MetricType_GAUGE},
 	}
 
 	convey.Convey("Metrics comparison", t, func() {
@@ -73,9 +73,9 @@ func TestPgReplicationSlotCollectorInActive(t *testing.T) {
 
 	inst := &instance{db: db}
 
-	columns := []string{"slot_name", "plugin", "slot_type", "current_wal_lsn", "confirmed_flush_lsn", "restart_lsn", "active"}
+	columns := []string{"database", "slot_name", "plugin", "slot_type", "current_wal_lsn", "confirmed_flush_lsn", "restart_lsn", "active"}
 	rows := sqlmock.NewRows(columns).
-		AddRow("test_slot", "test_decoding", "physical", 6, 12, 4, false)
+		AddRow("testdb", "test_slot", "test_decoding", "logical", 6, 12, 4, false)
 	mock.ExpectQuery(sanitizeQuery(pgReplicationSlotQuery)).WillReturnRows(rows)
 
 	ch := make(chan prometheus.Metric)
@@ -89,13 +89,13 @@ func TestPgReplicationSlotCollectorInActive(t *testing.T) {
 	}()
 
 	expected := []MetricResult{
-		{labels: labelMap{"slot_name": "test_slot", "plugin": "test_decoding", "slot_type": "physical"}, value: 6, metricType: dto.MetricType_GAUGE},
-		{labels: labelMap{"slot_name": "test_slot", "plugin": "test_decoding", "slot_type": "physical"}, value: 4, metricType: dto.MetricType_GAUGE},
+		{labels: labelMap{"datname": "testdb", "slot_name": "test_slot", "plugin": "test_decoding", "slot_type": "logical"}, value: 6, metricType: dto.MetricType_GAUGE},
+		{labels: labelMap{"datname": "testdb", "slot_name": "test_slot", "plugin": "test_decoding", "slot_type": "logical"}, value: 4, metricType: dto.MetricType_GAUGE},
 		// The confirmed flush position, now published for an inactive slot
 		// too. That is the slot holding log nothing will confirm, which is
 		// the case worth seeing.
-		{labels: labelMap{"slot_name": "test_slot", "plugin": "test_decoding", "slot_type": "physical"}, value: 12, metricType: dto.MetricType_GAUGE},
-		{labels: labelMap{"slot_name": "test_slot", "plugin": "test_decoding", "slot_type": "physical"}, value: 0, metricType: dto.MetricType_GAUGE},
+		{labels: labelMap{"datname": "testdb", "slot_name": "test_slot", "plugin": "test_decoding", "slot_type": "logical"}, value: 12, metricType: dto.MetricType_GAUGE},
+		{labels: labelMap{"datname": "testdb", "slot_name": "test_slot", "plugin": "test_decoding", "slot_type": "logical"}, value: 0, metricType: dto.MetricType_GAUGE},
 	}
 
 	convey.Convey("Metrics comparison", t, func() {
@@ -119,9 +119,9 @@ func TestPgReplicationSlotCollectorActiveNil(t *testing.T) {
 
 	inst := &instance{db: db}
 
-	columns := []string{"slot_name", "plugin", "slot_type", "current_wal_lsn", "confirmed_flush_lsn", "restart_lsn", "active"}
+	columns := []string{"database", "slot_name", "plugin", "slot_type", "current_wal_lsn", "confirmed_flush_lsn", "restart_lsn", "active"}
 	rows := sqlmock.NewRows(columns).
-		AddRow("test_slot", "test_decoding", "physical", 6, 12, 4, nil)
+		AddRow("testdb", "test_slot", "test_decoding", "logical", 6, 12, 4, nil)
 	mock.ExpectQuery(sanitizeQuery(pgReplicationSlotQuery)).WillReturnRows(rows)
 
 	ch := make(chan prometheus.Metric)
@@ -139,12 +139,12 @@ func TestPgReplicationSlotCollectorActiveNil(t *testing.T) {
 	// answers were the same series with the same number. The slot_is_active
 	// sample is left out instead.
 	expected := []MetricResult{
-		{labels: labelMap{"slot_name": "test_slot", "plugin": "test_decoding", "slot_type": "physical"}, value: 6, metricType: dto.MetricType_GAUGE},
-		{labels: labelMap{"slot_name": "test_slot", "plugin": "test_decoding", "slot_type": "physical"}, value: 4, metricType: dto.MetricType_GAUGE},
+		{labels: labelMap{"datname": "testdb", "slot_name": "test_slot", "plugin": "test_decoding", "slot_type": "logical"}, value: 6, metricType: dto.MetricType_GAUGE},
+		{labels: labelMap{"datname": "testdb", "slot_name": "test_slot", "plugin": "test_decoding", "slot_type": "logical"}, value: 4, metricType: dto.MetricType_GAUGE},
 		// The confirmed flush position, now published for an inactive slot
 		// too. That is the slot holding log nothing will confirm, which is
 		// the case worth seeing.
-		{labels: labelMap{"slot_name": "test_slot", "plugin": "test_decoding", "slot_type": "physical"}, value: 12, metricType: dto.MetricType_GAUGE},
+		{labels: labelMap{"datname": "testdb", "slot_name": "test_slot", "plugin": "test_decoding", "slot_type": "logical"}, value: 12, metricType: dto.MetricType_GAUGE},
 	}
 
 	convey.Convey("Metrics comparison", t, func() {
@@ -170,9 +170,9 @@ func TestPgReplicationSlotCollectorTestNilValues(t *testing.T) {
 
 	inst := &instance{db: db}
 
-	columns := []string{"slot_name", "plugin", "slot_type", "current_wal_lsn", "confirmed_flush_lsn", "restart_lsn", "active"}
+	columns := []string{"database", "slot_name", "plugin", "slot_type", "current_wal_lsn", "confirmed_flush_lsn", "restart_lsn", "active"}
 	rows := sqlmock.NewRows(columns).
-		AddRow(nil, nil, nil, nil, nil, nil, true)
+		AddRow(nil, nil, nil, nil, nil, nil, nil, true)
 	mock.ExpectQuery(sanitizeQuery(pgReplicationSlotQuery)).WillReturnRows(rows)
 
 	ch := make(chan prometheus.Metric)
@@ -192,7 +192,7 @@ func TestPgReplicationSlotCollectorTestNilValues(t *testing.T) {
 	// recovery. What remains is whether the slot is active, which the server
 	// did answer.
 	expected := []MetricResult{
-		{labels: labelMap{"slot_name": "unknown", "plugin": "unknown", "slot_type": "unknown"}, value: 1, metricType: dto.MetricType_GAUGE},
+		{labels: labelMap{"datname": "", "slot_name": "unknown", "plugin": "", "slot_type": "unknown"}, value: 1, metricType: dto.MetricType_GAUGE},
 	}
 
 	convey.Convey("Metrics comparison", t, func() {
@@ -227,15 +227,17 @@ func TestReplicationSlotConfirmedFlushAppliesOnlyWhereItExists(t *testing.T) {
 	for _, tc := range []struct {
 		name          string
 		slotType      string
+		database      interface{}
+		plugin        interface{}
 		active        bool
 		confirmed     interface{}
 		restart       interface{}
 		wantConfirmed bool
 	}{
-		{"an active physical slot", "physical", true, nil, int64(5000), false},
-		{"an inactive physical slot", "physical", false, nil, int64(5000), false},
-		{"an active logical slot", "logical", true, int64(6000), int64(5000), true},
-		{"an inactive logical slot", "logical", false, int64(6000), int64(5000), true},
+		{"an active physical slot", "physical", nil, nil, true, nil, int64(5000), false},
+		{"an inactive physical slot", "physical", nil, nil, false, nil, int64(5000), false},
+		{"an active logical slot", "logical", "testdb", "pgoutput", true, int64(6000), int64(5000), true},
+		{"an inactive logical slot", "logical", "testdb", "pgoutput", false, int64(6000), int64(5000), true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			db, mock, err := sqlmock.New()
@@ -244,10 +246,10 @@ func TestReplicationSlotConfirmedFlushAppliesOnlyWhereItExists(t *testing.T) {
 			}
 			defer db.Close()
 
-			columns := []string{"slot_name", "plugin", "slot_type", "current_wal_lsn", "confirmed_flush_lsn", "restart_lsn", "active"}
+			columns := []string{"database", "slot_name", "plugin", "slot_type", "current_wal_lsn", "confirmed_flush_lsn", "restart_lsn", "active"}
 			mock.ExpectQuery(sanitizeQuery(pgReplicationSlotQuery)).WillReturnRows(
 				sqlmock.NewRows(columns).AddRow(
-					"a_slot", "pgoutput", tc.slotType, int64(7000), tc.confirmed, tc.restart, tc.active))
+					tc.database, "a_slot", tc.plugin, tc.slotType, int64(7000), tc.confirmed, tc.restart, tc.active))
 
 			ch := make(chan prometheus.Metric, 16)
 			c := PGReplicationSlotCollector{}
@@ -270,6 +272,19 @@ func TestReplicationSlotConfirmedFlushAppliesOnlyWhereItExists(t *testing.T) {
 			}
 			// The retention boundary is published for every shape, because it
 			// is what the slot holds and it exists for all of them.
+			wantDatname, wantPlugin := "", ""
+			if tc.slotType == "logical" {
+				wantDatname, wantPlugin = "testdb", "pgoutput"
+			}
+			for name, m := range published {
+				if got := m.labels["datname"]; got != wantDatname {
+					t.Errorf("%s has datname %q, want %q. A physical slot belongs to no database, and empty is how Prometheus says a label does not apply", name, got, wantDatname)
+				}
+				if got := m.labels["plugin"]; got != wantPlugin {
+					t.Errorf("%s has plugin %q, want %q. A physical slot runs no output plugin, and unknown would claim the exporter failed to read one", name, got, wantPlugin)
+				}
+			}
+
 			restart, ok := published[restartMetric]
 			if !ok {
 				t.Fatalf("%s is missing", restartMetric)

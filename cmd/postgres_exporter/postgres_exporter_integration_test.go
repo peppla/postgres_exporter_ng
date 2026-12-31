@@ -3514,6 +3514,101 @@ func (s *IntegrationSuite) TestMonitoringDatabaseKeysSelectDatabases(c *C) {
 		Commentf("an include list naming %q collected from %v", chosen, collected))
 }
 
+// TestBothEnginesGatherTogether puts the query engine and the collector
+// engine in one registry, which is what /metrics has always done and what no
+// test did until this one.
+//
+// Every engine test before this registered one engine. TestReplicationCollectorsAgainstServer
+// above creates a replication slot and gathers a registry, but passes
+// Filters{EnablePostgresCollector: true}, and the query engine registers only
+// under EnableAllCollectors or EnableDefaultCollector. So the two never met,
+// and a metric name that both engines publish could not be caught.
+//
+// One got through that way. Renaming the slot collector's subsystem to
+// replication_slots and its boolean to active produced
+// pg_replication_slots_active, which the query engine's builtinMetricMaps had
+// published under that exact name all along. Prometheus refuses to gather two
+// descriptors that share a name and disagree about help, so every scrape
+// returned an error and dropped one of the two, and which one it dropped
+// varied between scrapes. Five versions of green integration CI said nothing,
+// because the engines were never gathered together.
+//
+// The assertion is deliberately not about slots. Gather returning an error is
+// the general failure, so this catches the next collision as well as the one
+// it was written for. A slot exists while it runs because an empty
+// pg_replication_slots produces no series from either engine, and two
+// conflicting descriptors with no series between them do not conflict.
+func (s *IntegrationSuite) TestBothEnginesGatherTogether(c *C) {
+	dsn := os.Getenv("DATA_SOURCE_NAME")
+	c.Assert(dsn, Not(Equals), "")
+
+	admin, err := NewServer(strings.Split(dsn, ",")[0])
+	c.Assert(err, IsNil)
+	defer admin.Close()
+
+	const slot = "both_engines_slot"
+	cleanup := func() {
+		_, _ = admin.db.Exec(`SELECT pg_drop_replication_slot($1)`, slot)
+	}
+	cleanup()
+	defer cleanup()
+
+	_, err = admin.db.Exec(`SELECT pg_create_physical_replication_slot($1, true)`, slot)
+	c.Assert(err, IsNil)
+
+	limits := budget.Defaults()
+	registry, _, err := makeRegistry(context.Background(), strings.Split(dsn, ","),
+		semaphore.NewWeighted(limits.Connections), map[string]prometheus.Collector{},
+		Filters{EnableDefaultCollector: true, EnablePostgresCollector: true}, limits,
+		querycache.New(), NewStores(), dbselect.Absent(), dbselect.Absent())
+	c.Assert(err, IsNil)
+
+	families, err := registry.Gather()
+	c.Assert(err, IsNil, Commentf("the two engines cannot be gathered together, which is what every scrape does. A name published by both under different help or different labels does this"))
+
+	byName := map[string]*dto.MetricFamily{}
+	for _, f := range families {
+		byName[f.GetName()] = f
+	}
+
+	// Both engines actually ran. Without this the test would pass on a
+	// registry that gathered nothing, which is the shape of a check that
+	// cannot fail.
+	_, ok := byName["pg_scrape_collector_success"]
+	c.Assert(ok, Equals, true, Commentf("the collector engine produced nothing, so a clean gather proves nothing"))
+	_, ok = byName["pg_exporter_scrapes_total"]
+	c.Assert(ok, Equals, true, Commentf("the query engine produced nothing, so a clean gather proves nothing"))
+
+	// The slot family is the collector's, with the collector's labels. If the
+	// query engine were still publishing this name, the label set here would
+	// be the other one.
+	active, ok := byName["pg_replication_slots_active"]
+	c.Assert(ok, Equals, true, Commentf("a slot exists and nothing published whether it is active"))
+	var seen bool
+	for _, m := range active.GetMetric() {
+		labels := map[string]string{}
+		for _, l := range m.GetLabel() {
+			labels[l.GetName()] = l.GetValue()
+		}
+		if labels["slot_name"] != slot {
+			continue
+		}
+		seen = true
+		c.Check(labels["slot_type"], Equals, "physical")
+		// A physical slot belongs to no database and runs no output plugin.
+		// Empty is how Prometheus says a label does not apply. "unknown"
+		// would claim the exporter failed to read something that was not
+		// there to read.
+		c.Check(labels["datname"], Equals, "",
+			Commentf("a physical slot was given a database"))
+		c.Check(labels["plugin"], Equals, "",
+			Commentf("a physical slot was given an output plugin"))
+		c.Check(m.GetGauge().GetValue(), Equals, float64(0),
+			Commentf("nothing is consuming this slot, so it is not active"))
+	}
+	c.Check(seen, Equals, true, Commentf("the slot this test created is missing"))
+}
+
 // TestReplicationCollectorsAgainstServer covers the collectors written to take
 // the remaining built-in metrics out of the query engine.
 //

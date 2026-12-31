@@ -54,6 +54,35 @@
   collector and its metrics. The old spelling is an unknown flag and stops
   the exporter at startup rather than being ignored. A `collect[]` parameter
   asking for `replication_slot` has to ask for `replication_slots`.
+* [BUGFIX] A server with at least one replication slot could not be scraped
+  cleanly. The slot collector was renamed to publish
+  `pg_replication_slots_active`, and the query engine's built-in
+  `pg_replication_slots` namespace had been publishing that exact name all
+  along, with different labels and different help. Prometheus refuses to
+  gather two descriptors that share a name and disagree, so every scrape
+  returned a gather error and dropped one of the two series, varying between
+  scrapes. `pg_exporter_last_scrape_error` stayed at 0 throughout, so only a
+  log line showed it.
+* [CHANGE] The `pg_replication_slots` namespace is removed from the query
+  engine, which is the standing decision that the query engine collects no
+  built-in metric. `pg_replication_slots_pg_wal_lsn_diff` goes with it;
+  subtract `pg_replication_slots_restart_lsn_bytes` from
+  `pg_replication_slots_current_wal_lsn_bytes` for the same number. The
+  `server` label those copies carried goes too.
+* [CHANGE] The slot metrics gain a `datname` label, the database a logical
+  slot belongs to. The removed query engine copy called it `database`. The
+  collector calls it `datname`, which is the name every other collector uses
+  for the database a sample describes, so slot series join onto
+  `pg_stat_database_*` without a `label_replace`.
+* [BUGFIX] `plugin` is empty again on a physical replication slot, which is
+  what the retired query file published. It became `unknown` on 2026-12-15. A
+  physical slot runs no output plugin, and `unknown` reported a failure to
+  read one rather than there being none. `datname` is empty on physical slots
+  for the same reason.
+* [CHANGE] The help text for `pg_replication_slots_active` says what the
+  metric means. It read "whether the replication slot is active or not". It
+  now says a consumer is connected right now, and that an inactive slot still
+  holds write-ahead log, which is the state to act on.
 * [CHANGE] The `statio_user_indexes` collector publishes
   `pg_statio_user_indexes_idx_blks_read` and
   `pg_statio_user_indexes_idx_blks_hit`. Both carried a `_total` suffix

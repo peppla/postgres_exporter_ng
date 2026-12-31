@@ -180,6 +180,12 @@ That is a series identity change on every physical slot on every cluster, in
 the same way the publication `datname` label is above. Added 2026-12-15: this
 difference was missed when the 24 metrics were enumerated.
 
+Undone 2026-12-31. The collector publishes an empty `plugin` on a physical
+slot again, which is what the retired file published, so this entry describes
+a difference that existed between 2026-12-15 and 2026-12-31 and no longer
+does. A physical slot runs no output plugin, and `unknown` said the exporter
+had failed to read one rather than that there was none to read.
+
 #### Two subscription metrics are new
 
 `pg_stat_subscription_latest_end_lsn_bytes` and
@@ -601,6 +607,66 @@ and wants `pg_replication_slots_active` instead. No other renamed metric
 appears anywhere in that repository, in a dashboard or an alerting template.
 The search was run over the `pmm` checkout, where `pg_up` matches 57 files,
 so it does reach the dashboards.
+
+## The slot metrics leave the query engine, 2026-12-31
+
+The `pg_replication_slots` namespace is removed from the query engine's
+built-in maps, which is the standing decision of 2026-11-21 that the query
+engine collects no built-in metric at all, applied to one namespace.
+
+Doing it now rather than in turn is a defect fix. On 2026-12-30 the collector
+was renamed to publish `pg_replication_slots_active`, and the query engine's
+namespace had been publishing a metric of that exact name all along, with
+different labels and different help. Prometheus refuses to gather two
+descriptors that share a name and disagree, so from that rename until this
+change every scrape of a server with at least one replication slot returned a
+gather error and dropped one of the two series. Which one it dropped varied
+between scrapes. Nothing surfaced it: `pg_exporter_last_scrape_error` stayed
+at 0 and the only trace was a log line.
+
+### What goes
+
+| metric | what happens to it |
+| --- | --- |
+| `pg_replication_slots_pg_wal_lsn_diff` | removed. It was the byte distance from the server's current position to the slot's `restart_lsn`. Subtract `pg_replication_slots_restart_lsn_bytes` from `pg_replication_slots_current_wal_lsn_bytes` for the same number |
+| `pg_replication_slots_active` | the duplicate copy goes. The collector publishes this name, and did before this change |
+
+The `server` label the query engine added goes with them. A query that pinned
+it stops matching. A query that did not stops returning two answers for one
+slot.
+
+### The labels change
+
+The collector gains `datname`, which is the database a logical slot belongs
+to. The query engine's copy called it `database`. The collector calls it
+`datname` because that is the name every other collector here uses for the
+database a sample describes, so slot series now join onto
+`pg_stat_database_*` and the rest without a `label_replace` in the way.
+
+`datname` is empty on a physical slot, which belongs to no database, and
+`plugin` is empty there too, which reverts the change recorded above.
+Prometheus treats an empty label value as the label being absent, so a query
+matching `datname="somedb"` sees logical slots only, which is the set that
+has a database.
+
+Measured on PostgreSQL 19 with one slot of each kind:
+
+```
+pg_replication_slots_active{datname="",plugin="",slot_name="physlot2",slot_type="physical"} 0
+pg_replication_slots_active{datname="postgres",plugin="pgoutput",slot_name="logslot",slot_type="logical"} 0
+```
+
+### What `active` means
+
+Worth stating here because the name invites a wrong reading. It is 1 when a
+consumer is connected to the slot at that instant and 0 otherwise. It is not
+a health signal and not a validity signal, and 0 is the state to act on, not
+the quiet one: a slot whose consumer has gone away keeps retaining
+write-ahead log that nothing will ever confirm.
+
+Measured on 19 by attaching `pg_receivewal` to a physical slot and killing
+it. `active` went 0, then 1, then 0, while `restart_lsn` stayed where it was
+and the log held behind the slot grew to 7846 kB.
 
 ## Zero stops standing in for an unknown value, 2026-12-29
 

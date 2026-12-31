@@ -43,7 +43,7 @@ var (
 			"current_wal_lsn_bytes",
 		),
 		"current wal lsn value",
-		[]string{"slot_name", "plugin", "slot_type"}, nil,
+		[]string{"datname", "slot_name", "plugin", "slot_type"}, nil,
 	)
 	pgReplicationSlotCurrentFlushDesc = prometheus.NewDesc(
 		prometheus.BuildFQName(
@@ -52,7 +52,7 @@ var (
 			"confirmed_flush_lsn_bytes",
 		),
 		"last lsn confirmed flushed to the replication slot",
-		[]string{"slot_name", "plugin", "slot_type"}, nil,
+		[]string{"datname", "slot_name", "plugin", "slot_type"}, nil,
 	)
 	pgReplicationSlotIsActiveDesc = prometheus.NewDesc(
 		prometheus.BuildFQName(
@@ -60,8 +60,8 @@ var (
 			replicationSlotSubsystem,
 			"active",
 		),
-		"whether the replication slot is active or not",
-		[]string{"slot_name", "plugin", "slot_type"}, nil,
+		"Whether a consumer is connected to the slot right now. An inactive slot still holds write-ahead log, which is the case to act on",
+		[]string{"datname", "slot_name", "plugin", "slot_type"}, nil,
 	)
 
 	pgReplicationSlotRestartLsnDesc = prometheus.NewDesc(
@@ -71,10 +71,11 @@ var (
 			"restart_lsn_bytes",
 		),
 		"The oldest write-ahead log position this slot still needs, as a byte offset from the start of the log. The distance from the server's current position is how much log the slot is holding on disk.",
-		[]string{"slot_name", "plugin", "slot_type"}, nil,
+		[]string{"datname", "slot_name", "plugin", "slot_type"}, nil,
 	)
 
 	pgReplicationSlotQuery = `SELECT
+		database,
 		slot_name,
 		plugin,
 		slot_type,
@@ -99,6 +100,7 @@ func (PGReplicationSlotCollector) Update(ctx context.Context, instance *instance
 	defer rows.Close()
 
 	for rows.Next() {
+		var database sql.NullString
 		var slotName sql.NullString
 		var plugin sql.NullString
 		var slotType sql.NullString
@@ -106,7 +108,7 @@ func (PGReplicationSlotCollector) Update(ctx context.Context, instance *instance
 		var flushLSN sql.NullFloat64
 		var restartLSN sql.NullFloat64
 		var isActive sql.NullBool
-		if err := rows.Scan(&slotName, &plugin, &slotType, &walLSN, &flushLSN, &restartLSN, &isActive); err != nil {
+		if err := rows.Scan(&database, &slotName, &plugin, &slotType, &walLSN, &flushLSN, &restartLSN, &isActive); err != nil {
 			return err
 		}
 
@@ -114,13 +116,33 @@ func (PGReplicationSlotCollector) Update(ctx context.Context, instance *instance
 		if slotName.Valid {
 			slotNameLabel = slotName.String
 		}
-		pluginLabel := "unknown"
-		if plugin.Valid {
-			pluginLabel = plugin.String
-		}
 		slotTypeLabel := "unknown"
 		if slotType.Valid {
 			slotTypeLabel = slotType.String
+		}
+
+		// Empty rather than "unknown" on both of these, because a physical
+		// slot has no output plugin and belongs to no database, and that is
+		// known rather than unknown. Prometheus treats an empty label value
+		// as the label being absent, which is what "this does not apply"
+		// should look like. "unknown" told an operator the exporter had
+		// failed to read something when there was nothing there to read.
+		//
+		// This also puts the plugin label back to the value the retired
+		// query file published. docs/breaking-changes.md recorded the move to
+		// "unknown" as a series identity change on every physical slot on
+		// every cluster, so this undoes that rather than making a new one.
+		//
+		// slot_name and slot_type keep "unknown" above. Neither column is
+		// nullable, so neither substitution can fire, and they are left as
+		// they are rather than churned.
+		pluginLabel := ""
+		if plugin.Valid {
+			pluginLabel = plugin.String
+		}
+		datnameLabel := ""
+		if database.Valid {
+			datnameLabel = database.String
 		}
 
 		// Omitted where the server has no current position to report. On a
@@ -132,7 +154,7 @@ func (PGReplicationSlotCollector) Update(ctx context.Context, instance *instance
 		if walLSN.Valid {
 			ch <- prometheus.MustNewConstMetric(
 				pgReplicationSlotCurrentWalDesc,
-				prometheus.GaugeValue, walLSN.Float64, slotNameLabel, pluginLabel, slotTypeLabel,
+				prometheus.GaugeValue, walLSN.Float64, datnameLabel, slotNameLabel, pluginLabel, slotTypeLabel,
 			)
 		}
 
@@ -143,7 +165,7 @@ func (PGReplicationSlotCollector) Update(ctx context.Context, instance *instance
 		if restartLSN.Valid {
 			ch <- prometheus.MustNewConstMetric(
 				pgReplicationSlotRestartLsnDesc,
-				prometheus.GaugeValue, restartLSN.Float64, slotNameLabel, pluginLabel, slotTypeLabel,
+				prometheus.GaugeValue, restartLSN.Float64, datnameLabel, slotNameLabel, pluginLabel, slotTypeLabel,
 			)
 		}
 		// Published whether or not the slot is active. It used to be published
@@ -163,7 +185,7 @@ func (PGReplicationSlotCollector) Update(ctx context.Context, instance *instance
 		if flushLSN.Valid {
 			ch <- prometheus.MustNewConstMetric(
 				pgReplicationSlotCurrentFlushDesc,
-				prometheus.GaugeValue, flushLSN.Float64, slotNameLabel, pluginLabel, slotTypeLabel,
+				prometheus.GaugeValue, flushLSN.Float64, datnameLabel, slotNameLabel, pluginLabel, slotTypeLabel,
 			)
 		}
 		// Omitted where the server did not say. pg_replication_slots.active
@@ -179,7 +201,7 @@ func (PGReplicationSlotCollector) Update(ctx context.Context, instance *instance
 			}
 			ch <- prometheus.MustNewConstMetric(
 				pgReplicationSlotIsActiveDesc,
-				prometheus.GaugeValue, isActiveValue, slotNameLabel, pluginLabel, slotTypeLabel,
+				prometheus.GaugeValue, isActiveValue, datnameLabel, slotNameLabel, pluginLabel, slotTypeLabel,
 			)
 		}
 	}
