@@ -57,7 +57,7 @@ var (
 	)
 	statWalReceiverLastMsgReceiptTime = prometheus.NewDesc(
 		prometheus.BuildFQName(namespace, statWalReceiverSubsystem, "last_msg_receipt_time_seconds"),
-		"Send time of last message received from origin WAL sender",
+		"Receipt time of last message received from origin WAL sender",
 		labelCats,
 		prometheus.Labels{},
 	)
