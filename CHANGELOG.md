@@ -54,6 +54,24 @@
   collector and its metrics. The old spelling is an unknown flag and stops
   the exporter at startup rather than being ignored. A `collect[]` parameter
   asking for `replication_slot` has to ask for `replication_slots`.
+* [CHANGE] The `statio_user_indexes` collector publishes
+  `pg_statio_user_indexes_idx_blks_read` and
+  `pg_statio_user_indexes_idx_blks_hit`. Both carried a `_total` suffix
+  before, which arrived from upstream along with the collector. A metric here
+  is named for the view and the column it reads, and these two read
+  `idx_blks_read` and `idx_blks_hit` from `pg_statio_user_indexes`. The same
+  two columns on `pg_statio_user_tables` were already published without the
+  suffix, so one spelling now covers both views. The old names are absent
+  from a stock deployment, because the collector is off by default here and
+  was off by default in the exporter this one replaces. That is not the same
+  as nothing reading them. The old exporter carries the collector behind
+  `--collector.statio_user_indexes` and publishes
+  `pg_statio_user_indexes_idx_blks_read_total` and
+  `pg_statio_user_indexes_idx_blks_hit_total` when it is turned on, so anyone
+  who turned it on has queries to migrate, as does a dashboard carried over
+  from prometheus-community's postgres_exporter, which is where both the
+  collector and the names came from. `docs/breaking-changes.md` carries the
+  entry and `docs/metric-catalog.md` has the current names.
 * [CHANGE] `queries-lr.yaml` no longer ships, which was the last of the three
   query files the exporter carried. It published 28 metrics. Nineteen were
   already published by the `stat_user_tables` collector under the same name,

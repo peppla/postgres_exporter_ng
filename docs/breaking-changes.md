@@ -529,6 +529,32 @@ paragraph describes is real and applies to database-scoped collectors.
 
 The custom-query engine is unchanged.
 
+## Two index I/O counters lose the _total suffix, 2026-12-31
+
+| old | new |
+| --- | --- |
+| `pg_statio_user_indexes_idx_blks_read_total` | `pg_statio_user_indexes_idx_blks_read` |
+| `pg_statio_user_indexes_idx_blks_hit_total` | `pg_statio_user_indexes_idx_blks_hit` |
+
+A metric here is named for the view and the column it reads. These two read
+`idx_blks_read` and `idx_blks_hit` from `pg_statio_user_indexes`, and the same
+two columns on `pg_statio_user_tables` were already published without the
+suffix, so one spelling now covers both views.
+
+The `statio_user_indexes` collector is off by default here and was off by
+default in the exporter this one replaces, so a stock deployment never
+published either name. That is not the same as nothing reading them. The old
+exporter carries the collector behind `--collector.statio_user_indexes`, and
+anyone who turned it on has queries to migrate.
+
+Nothing in PMM reads either name. The search covered its dashboards and
+alerting templates, and `pg_up` matches 57 files in the same tree, so it does
+reach them.
+
+The names were not chosen here. They arrived from prometheus-community's
+postgres_exporter along with the collector, so a dashboard carried over from
+there reads them too.
+
 ## Seven metrics are renamed to match their columns, 2026-12-31
 
 Each one is published by a Go collector in the exporter this one replaces, so

@@ -36,13 +36,13 @@ func NewPGStatioUserIndexesCollector(config collectorConfig) (Collector, error) 
 
 var (
 	statioUserIndexesIdxBlksRead = prometheus.NewDesc(
-		prometheus.BuildFQName(namespace, statioUserIndexesSubsystem, "idx_blks_read_total"),
+		prometheus.BuildFQName(namespace, statioUserIndexesSubsystem, "idx_blks_read"),
 		"Number of disk blocks read from this index",
 		[]string{"datname", "schemaname", "relname", "indexrelname"},
 		prometheus.Labels{},
 	)
 	statioUserIndexesIdxBlksHit = prometheus.NewDesc(
-		prometheus.BuildFQName(namespace, statioUserIndexesSubsystem, "idx_blks_hit_total"),
+		prometheus.BuildFQName(namespace, statioUserIndexesSubsystem, "idx_blks_hit"),
 		"Number of buffer hits in this index",
 		[]string{"datname", "schemaname", "relname", "indexrelname"},
 		prometheus.Labels{},
