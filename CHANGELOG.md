@@ -54,6 +54,13 @@
   collector and its metrics. The old spelling is an unknown flag and stops
   the exporter at startup rather than being ignored. A `collect[]` parameter
   asking for `replication_slot` has to ask for `replication_slots`.
+* [BUGFIX] `pg_stat_wal_receiver_last_msg_receipt_time_seconds` describes
+  itself correctly. Its help text read "Send time of last message received
+  from origin WAL sender", which belongs to the metric declared above it, so
+  anyone reading `/metrics` was told the receipt time was a send time. The
+  value was always right. A test now fails when two metrics in one file share
+  a help string, with the `pg_stat_bgwriter` pairs as the one exception,
+  because those publish a single measurement under two names on purpose.
 * [CHANGE] The `statio_user_indexes` collector publishes
   `pg_statio_user_indexes_idx_blks_read` and
   `pg_statio_user_indexes_idx_blks_hit`. Both carried a `_total` suffix

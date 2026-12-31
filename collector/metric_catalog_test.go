@@ -26,6 +26,7 @@ package collector
 
 import (
 	"context"
+	"fmt"
 	"os"
 	"regexp"
 	"sort"
@@ -379,6 +380,86 @@ func TestNoNewCounterWithoutTotal(t *testing.T) {
 			t.Errorf("countersWithoutTotalSuffix records %s, which is no longer a counter without the suffix: remove it", name)
 		}
 	}
+}
+
+// TestNoTwoMetricsShareAHelpString catches a descriptor whose help text was
+// copied from the one declared above it and then not edited.
+//
+// It found one when it was written. pg_stat_wal_receiver_last_msg_receipt_time_seconds
+// carried "Send time of last message received from origin WAL sender", which
+// belongs to the metric declared immediately before it. The name was right,
+// the catalogue entry was right, and the only wrong thing was the sentence an
+// operator reads off /metrics, which described the wrong column. Nothing else
+// in the repository could have caught it, because every other check compares
+// names against names.
+//
+// The check is per file, because that is where the defect lives. Copying
+// happens from the declaration above, and declarations that sit above one
+// another are in one file. Two collectors in different files may legitimately
+// share a sentence, and some do: pg_stat_database and pg_stat_bgwriter both
+// read a stats_reset column and PostgreSQL describes both with the same
+// words. Flagging that would be asking two correct descriptions to differ for
+// the sake of differing.
+//
+// Within a file the bgwriter pairs are the one legitimate duplication, each
+// publishing one measurement under a _total name and a bare one, which is
+// what TestBgwriterTotalPairsAreDuplicates below exists to demonstrate.
+// Sharing a help string there is the point. That exception is derived from
+// the names rather than listed, so adding a pair needs no edit here, and a
+// duplicate in the same file that is not such a pair is still caught.
+func TestNoTwoMetricsShareAHelpString(t *testing.T) {
+	defs, err := readMetricInventory(".")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	type perFile struct {
+		file string
+		help string
+	}
+	byHelp := map[perFile][]metricDefinition{}
+	for _, d := range defs {
+		if d.Help == "" {
+			continue
+		}
+		k := perFile{file: d.File, help: d.Help}
+		byHelp[k] = append(byHelp[k], d)
+	}
+
+	for key, group := range byHelp {
+		if len(group) < 2 || isBgwriterTotalPair(group) {
+			continue
+		}
+		names := make([]string, 0, len(group))
+		for _, d := range group {
+			names = append(names, fmt.Sprintf("%s (%s:%d)", d.Name, d.File, d.Line))
+		}
+		sort.Strings(names)
+		t.Errorf("these metrics in %s share the help %q: %s. A descriptor that took its text from a neighbour describes the wrong column to whoever reads /metrics",
+			key.file, key.help, strings.Join(names, ", "))
+	}
+
+	// The floor is well under the real count so that adding metrics is never
+	// a failure here. It is present because an inventory that returned almost
+	// nothing would otherwise look exactly like an inventory with no
+	// duplicates in it.
+	if len(byHelp) < 100 {
+		t.Fatalf("the inventory yielded %d file and help pairs, too few to be the whole set, so this test proves nothing", len(byHelp))
+	}
+}
+
+// isBgwriterTotalPair reports whether two descriptors sharing a help string
+// are a bgwriter pair, which publishes one measurement under two names on
+// purpose. Anything else sharing a help string is a mistake.
+func isBgwriterTotalPair(group []metricDefinition) bool {
+	if len(group) != 2 {
+		return false
+	}
+	long, short := group[0].Name, group[1].Name
+	if len(long) < len(short) {
+		long, short = short, long
+	}
+	return strings.HasPrefix(short, "pg_stat_bgwriter_") && long == short+"_total"
 }
 
 // TestBgwriterTotalPairsAreDuplicates is evidence for a catalogue entry rather
