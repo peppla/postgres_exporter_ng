@@ -131,14 +131,14 @@ var countersWithoutTotalSuffix = []string{
 	// published without the suffix too.
 	"pg_statio_user_indexes_idx_blks_hit",
 	"pg_statio_user_indexes_idx_blks_read",
-	"pg_statio_user_tables_heap_blocks_hit",
-	"pg_statio_user_tables_heap_blocks_read",
-	"pg_statio_user_tables_idx_blocks_hit",
-	"pg_statio_user_tables_idx_blocks_read",
-	"pg_statio_user_tables_tidx_blocks_hit",
-	"pg_statio_user_tables_tidx_blocks_read",
-	"pg_statio_user_tables_toast_blocks_hit",
-	"pg_statio_user_tables_toast_blocks_read",
+	"pg_statio_user_tables_heap_blks_hit",
+	"pg_statio_user_tables_heap_blks_read",
+	"pg_statio_user_tables_idx_blks_hit",
+	"pg_statio_user_tables_idx_blks_read",
+	"pg_statio_user_tables_tidx_blks_hit",
+	"pg_statio_user_tables_tidx_blks_read",
+	"pg_statio_user_tables_toast_blks_hit",
+	"pg_statio_user_tables_toast_blks_read",
 }
 
 // TestEveryMetricHasExactlyOneValueType checks the inventory can see how every

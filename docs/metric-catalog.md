@@ -809,14 +809,14 @@ Buffer and disk reads per table, including its TOAST relations.
 
 | metric | type | unit | versions | what it measures |
 | --- | --- | --- | --- | --- |
-| `pg_statio_user_tables_heap_blocks_read` | counter | blocks | 15-19 | Blocks read from disk for the table itself. |
-| `pg_statio_user_tables_heap_blocks_hit` | counter | blocks | 15-19 | Blocks found in cache for the table itself. |
-| `pg_statio_user_tables_idx_blocks_read` | counter | blocks | 15-19 | Blocks read from disk across all the table's indexes. Not interchangeable with the per-index family. |
-| `pg_statio_user_tables_idx_blocks_hit` | counter | blocks | 15-19 | Blocks found in cache across all the table's indexes. |
-| `pg_statio_user_tables_toast_blocks_read` | counter | blocks | 15-19 | Blocks read from disk for the table's TOAST relation. |
-| `pg_statio_user_tables_toast_blocks_hit` | counter | blocks | 15-19 | Blocks found in cache for the TOAST relation. |
-| `pg_statio_user_tables_tidx_blocks_read` | counter | blocks | 15-19 | Blocks read from disk for the TOAST relation's indexes. |
-| `pg_statio_user_tables_tidx_blocks_hit` | counter | blocks | 15-19 | Blocks found in cache for the TOAST relation's indexes. |
+| `pg_statio_user_tables_heap_blks_read` | counter | blocks | 15-19 | Blocks read from disk for the table itself. |
+| `pg_statio_user_tables_heap_blks_hit` | counter | blocks | 15-19 | Blocks found in cache for the table itself. |
+| `pg_statio_user_tables_idx_blks_read` | counter | blocks | 15-19 | Blocks read from disk across all the table's indexes. Not interchangeable with the per-index family. |
+| `pg_statio_user_tables_idx_blks_hit` | counter | blocks | 15-19 | Blocks found in cache across all the table's indexes. |
+| `pg_statio_user_tables_toast_blks_read` | counter | blocks | 15-19 | Blocks read from disk for the table's TOAST relation. |
+| `pg_statio_user_tables_toast_blks_hit` | counter | blocks | 15-19 | Blocks found in cache for the TOAST relation. |
+| `pg_statio_user_tables_tidx_blks_read` | counter | blocks | 15-19 | Blocks read from disk for the TOAST relation's indexes. |
+| `pg_statio_user_tables_tidx_blks_hit` | counter | blocks | 15-19 | Blocks found in cache for the TOAST relation's indexes. |
 
 ## wal
 

@@ -358,15 +358,7 @@ func TestRenamedMetricsStillExistOnBothSides(t *testing.T) {
 	// back here, checking that both sides exist rather than that one of them
 	// does not.
 	completed := map[string]string{
-		"pg_replication_lag":                    "pg_replication_lag_seconds",
-		"pg_statio_user_tables_heap_blks_hit":   "pg_statio_user_tables_heap_blocks_hit",
-		"pg_statio_user_tables_heap_blks_read":  "pg_statio_user_tables_heap_blocks_read",
-		"pg_statio_user_tables_idx_blks_hit":    "pg_statio_user_tables_idx_blocks_hit",
-		"pg_statio_user_tables_idx_blks_read":   "pg_statio_user_tables_idx_blocks_read",
-		"pg_statio_user_tables_toast_blks_hit":  "pg_statio_user_tables_toast_blocks_hit",
-		"pg_statio_user_tables_toast_blks_read": "pg_statio_user_tables_toast_blocks_read",
-		"pg_statio_user_tables_tidx_blks_hit":   "pg_statio_user_tables_tidx_blocks_hit",
-		"pg_statio_user_tables_tidx_blks_read":  "pg_statio_user_tables_tidx_blocks_read",
+		"pg_replication_lag": "pg_replication_lag_seconds",
 	}
 
 	defs, err := readMetricInventory(".")
@@ -603,5 +595,69 @@ func TestTheMigrationDocumentsHaveNoRepeatedSections(t *testing.T) {
 	// or on a regexp that stopped matching headings at all.
 	if checked < 20 {
 		t.Fatalf("only %d headings were read across %d documents, which is too few to have read them, so this test proves nothing", checked, len(paths))
+	}
+}
+
+// renameTarget pulls the new name out of a row of a removal table.
+var renameTarget = regexp.MustCompile("(?:renamed to|replaced by) `(pg_[a-z0-9_]+)`")
+
+// TestEveryRenameTargetIsPublished checks the other end of a rename row.
+//
+// Every check here had looked at the name being retired. None looked at the
+// name it points to, so a row could send an upgrader to a metric that does
+// not exist and pass. That is not hypothetical. On 2027-01-01 the eight
+// pg_statio_user_tables _blocks_ names went back to the _blks_ spelling the
+// columns use, and for as long as it took to notice, eight rows in the
+// removal table named targets nothing published. The suite stayed green,
+// because TestTheRetiredLowResolutionMetricsAreWrittenDown matches a row by
+// the name at its start and never reads the rest.
+//
+// A row that names a target nothing publishes is worse than no row. Somebody
+// searching for the metric their dashboard uses finds an answer, follows it,
+// and gets nothing.
+func TestEveryRenameTargetIsPublished(t *testing.T) {
+	defs, err := readMetricInventory(".")
+	if err != nil {
+		t.Fatal(err)
+	}
+	builtIn := map[string]bool{}
+	for _, d := range defs {
+		builtIn[d.Name] = true
+	}
+
+	content, err := os.ReadFile(breakingChangesPath)
+	if err != nil {
+		t.Fatalf("reading the breaking changes: %s", err)
+	}
+
+	// Table rows only. A heading can say "renamed to" without naming
+	// anything, and one does.
+	rows := 0
+	for _, line := range strings.Split(string(content), "\n") {
+		if !strings.HasPrefix(line, "|") {
+			continue
+		}
+		if !strings.Contains(line, "renamed to") && !strings.Contains(line, "replaced by") {
+			continue
+		}
+		rows++
+
+		match := renameTarget.FindStringSubmatch(line)
+		if match == nil {
+			t.Errorf("this row says a metric was renamed or replaced and does not name what to, "+
+				"so it tells a reader their metric is gone and nothing else: %s", strings.TrimSpace(line))
+			continue
+		}
+		if !builtIn[match[1]] {
+			t.Errorf("a removal row points at %s, which no collector publishes. Either the target "+
+				"name is wrong or the rename was undone and this row was left behind: %s",
+				match[1], strings.TrimSpace(line))
+		}
+	}
+
+	if rows == 0 {
+		t.Fatal("no row in the breaking changes says a metric was renamed or replaced, " +
+			"so this test read nothing. Either the table format changed or every such row " +
+			"went away, and the first is far more likely")
 	}
 }
