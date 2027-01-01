@@ -3634,6 +3634,276 @@ func (s *IntegrationSuite) TestReplicationCollectorsAgainstServer(c *C) {
 	c.Check(seen, Equals, true, Commentf("the slot this test created is missing"))
 }
 
+// pg_stat_subscription is empty unless the cluster has a subscription, and
+// nothing in this fixture ever created one. Every assertion the suite made
+// about the collector was an assertion that it published nothing, so the row
+// loop, the labels and all five descriptors had never run against a server.
+//
+// One limit on what this covers. The server holds received_lsn and
+// latest_end_lsn equal whenever the apply worker keeps up, and it did so here
+// under bulk load and with apply blocked on a table lock, so swapping those
+// two scan targets passes this test as well. Everything else in the row is
+// pinned: the labels against the server's own subid and pid, each published
+// value against what the server reported either side of the scrape, and the
+// NULL path against a disabled subscription.
+//
+// One cluster is enough: a subscription in a second database reading a
+// publication in the control database. CREATE SUBSCRIPTION cannot make its
+// own slot that way, because slot creation waits for the command that asked
+// for it and that command is itself waiting, so the slot is created first and
+// the subscription is attached to it.
+//
+// The connection string uses the Unix socket, so the test makes no assumption
+// about the port the server is published on. The official image ships
+// "local all all trust", which is what lets the server reach itself.
+//
+// copy_data is off, so there is no table sync worker. With one, the view
+// carries a second row for the same subscription while the copy runs, and the
+// test would be reading whichever row came back first.
+func (s *IntegrationSuite) TestSubscriptionCollectorAgainstServer(c *C) {
+	dsn := os.Getenv("DATA_SOURCE_NAME")
+	c.Assert(dsn, Not(Equals), "")
+	first := strings.Split(dsn, ",")[0]
+
+	admin, err := NewServer(first)
+	c.Assert(err, IsNil)
+	defer admin.Close()
+
+	var walLevel string
+	c.Assert(admin.db.QueryRow(`SHOW wal_level`).Scan(&walLevel), IsNil)
+	c.Assert(walLevel, Equals, "logical",
+		Commentf("no subscription can be created here, so this test would report success having exercised nothing"))
+
+	control, hasControl := config.DatabaseFromDSN(first)
+	c.Assert(hasControl, Equals, true)
+
+	const (
+		other = "subscription_other"
+		pub   = "subscription_test_publication"
+		slot  = "subscription_test_slot"
+		sub   = "subscription_test_subscription"
+		table = "subscription_test_table"
+	)
+
+	// The subscription goes before the database holding it, and takes its slot
+	// with it. Every step stands alone, because this also runs before the test,
+	// when any of these may already be absent.
+	cleanup := func() {
+		if otherDSN, derr := config.DSNWithDatabase(first, other); derr == nil {
+			if o, oerr := NewServer(otherDSN); oerr == nil {
+				_, _ = o.db.Exec(`DROP SUBSCRIPTION IF EXISTS ` + sub)
+				o.Close()
+			}
+		}
+		_, _ = admin.db.Exec(`DROP DATABASE IF EXISTS ` + other + ` WITH (FORCE)`)
+		_, _ = admin.db.Exec(`DROP PUBLICATION IF EXISTS ` + pub)
+		_, _ = admin.db.Exec(`SELECT pg_drop_replication_slot($1)`, slot)
+		_, _ = admin.db.Exec(`DROP TABLE IF EXISTS ` + table)
+	}
+	cleanup()
+	defer cleanup()
+
+	_, err = admin.db.Exec(`CREATE TABLE ` + table + ` (id int primary key, v text)`)
+	c.Assert(err, IsNil)
+	_, err = admin.db.Exec(`CREATE PUBLICATION ` + pub + ` FOR TABLE ` + table)
+	c.Assert(err, IsNil)
+	_, err = admin.db.Exec(`SELECT pg_create_logical_replication_slot($1, 'pgoutput')`, slot)
+	c.Assert(err, IsNil)
+	_, err = admin.db.Exec(`CREATE DATABASE ` + other)
+	c.Assert(err, IsNil)
+
+	otherDSN, err := config.DSNWithDatabase(first, other)
+	c.Assert(err, IsNil)
+	otherServer, err := NewServer(otherDSN)
+	c.Assert(err, IsNil)
+	defer otherServer.Close()
+	_, err = otherServer.db.Exec(`CREATE TABLE ` + table + ` (id int primary key, v text)`)
+	c.Assert(err, IsNil)
+	_, err = otherServer.db.Exec(fmt.Sprintf(
+		`CREATE SUBSCRIPTION %s CONNECTION 'dbname=%s user=root password=root' PUBLICATION %s `+
+			`WITH (create_slot = false, slot_name = '%s', copy_data = false)`,
+		sub, control, pub, slot))
+	c.Assert(err, IsNil)
+
+	// Write on the publisher and wait for the rows to arrive. Until something
+	// has been replicated the positions are where the slot started, and a test
+	// that read them then would be asserting against a subscription that had
+	// never carried anything.
+	const rowsWritten = 200
+	_, err = admin.db.Exec(`INSERT INTO ` + table +
+		` SELECT g, repeat('x', 100) FROM generate_series(1, ` + strconv.Itoa(rowsWritten) + `) g`)
+	c.Assert(err, IsNil)
+
+	var arrived int
+	deadline := time.Now().Add(60 * time.Second)
+	for time.Now().Before(deadline) {
+		c.Assert(otherServer.db.QueryRow(`SELECT count(*) FROM `+table).Scan(&arrived), IsNil)
+		if arrived == rowsWritten {
+			break
+		}
+		time.Sleep(250 * time.Millisecond)
+	}
+	c.Assert(arrived, Equals, rowsWritten,
+		Commentf("replication never caught up, so the positions below would mean nothing"))
+
+	// pg_subscription is a shared catalogue, so the row is visible from the
+	// control database even though the subscription lives in another one. That
+	// is what makes a cluster-scoped collector the right shape here, and
+	// reading it from the control database is what proves it.
+	type serverRow struct {
+		subid, pid                         *int64
+		received, latestEnd                *float64
+		msgSend, msgReceipt, latestEndTime *float64
+	}
+	read := func(when string) serverRow {
+		var r serverRow
+		err := admin.db.QueryRow(`SELECT subid, pid,
+				received_lsn - '0/0', latest_end_lsn - '0/0',
+				EXTRACT(EPOCH FROM last_msg_send_time),
+				EXTRACT(EPOCH FROM last_msg_receipt_time),
+				EXTRACT(EPOCH FROM latest_end_time)
+			FROM pg_stat_subscription WHERE subname = $1`, sub).
+			Scan(&r.subid, &r.pid, &r.received, &r.latestEnd,
+				&r.msgSend, &r.msgReceipt, &r.latestEndTime)
+		c.Assert(err, IsNil, Commentf("the control database cannot see the subscription row %s", when))
+		for name, v := range map[string]*float64{
+			"received_lsn": r.received, "latest_end_lsn": r.latestEnd,
+			"last_msg_send_time": r.msgSend, "last_msg_receipt_time": r.msgReceipt,
+			"latest_end_time": r.latestEndTime,
+		} {
+			c.Assert(v, Not(IsNil), Commentf("%s was NULL %s, so nothing can be asserted about it", name, when))
+		}
+		c.Assert(r.subid, Not(IsNil))
+		c.Assert(r.pid, Not(IsNil), Commentf("the apply worker is not running %s", when))
+		return r
+	}
+
+	before := read("before the scrape")
+
+	limits := budget.Defaults()
+	registry, _, err := makeRegistry(context.Background(), strings.Split(dsn, ","),
+		semaphore.NewWeighted(limits.Connections), map[string]prometheus.Collector{},
+		Filters{EnablePostgresCollector: true}, limits, querycache.New(), NewStores(),
+		dbselect.Absent(), dbselect.Absent())
+	c.Assert(err, IsNil)
+	families, err := registry.Gather()
+	c.Assert(err, IsNil)
+
+	after := read("after the scrape")
+
+	byName := map[string]*dto.MetricFamily{}
+	for _, f := range families {
+		byName[f.GetName()] = f
+	}
+
+	success, ok := byName["pg_scrape_collector_success"]
+	c.Assert(ok, Equals, true, Commentf("nothing was collected at all"))
+	var ran bool
+	for _, m := range success.GetMetric() {
+		for _, l := range m.GetLabel() {
+			if l.GetName() == "collector" && l.GetValue() == "stat_subscription" {
+				ran = true
+				c.Check(m.GetGauge().GetValue(), Equals, float64(1),
+					Commentf("the stat_subscription collector failed"))
+			}
+		}
+	}
+	c.Assert(ran, Equals, true, Commentf("the stat_subscription collector did not run"))
+
+	// Every value the collector publishes, bracketed by what the server said
+	// on either side of the scrape. A position and a time only move forward,
+	// so a reading taken during the scrape cannot fall outside that pair.
+	// Whatever the collector reports outside it, it did not read from here.
+	type expect struct {
+		metric    string
+		low, high float64
+	}
+	for _, e := range []expect{
+		{"pg_stat_subscription_received_lsn_bytes", *before.received, *after.received},
+		{"pg_stat_subscription_latest_end_lsn_bytes", *before.latestEnd, *after.latestEnd},
+		{"pg_stat_subscription_last_msg_send_time_seconds", *before.msgSend, *after.msgSend},
+		{"pg_stat_subscription_last_msg_receipt_time_seconds", *before.msgReceipt, *after.msgReceipt},
+		{"pg_stat_subscription_latest_end_time_seconds", *before.latestEndTime, *after.latestEndTime},
+	} {
+		family, present := byName[e.metric]
+		c.Assert(present, Equals, true,
+			Commentf("%s is missing, and the server has a live subscription to report", e.metric))
+		c.Assert(len(family.GetMetric()), Equals, 1,
+			Commentf("%s: one subscription should be one series", e.metric))
+
+		m := family.GetMetric()[0]
+		labels := map[string]string{}
+		for _, l := range m.GetLabel() {
+			labels[l.GetName()] = l.GetValue()
+		}
+		c.Check(labels["subname"], Equals, sub,
+			Commentf("%s carries the wrong subscription name", e.metric))
+		c.Check(labels["subid"], Equals, strconv.FormatInt(*after.subid, 10),
+			Commentf("%s carries the wrong subid", e.metric))
+		c.Check(labels["pid"], Equals, strconv.FormatInt(*after.pid, 10),
+			Commentf("%s carries the wrong pid", e.metric))
+
+		got := m.GetGauge().GetValue()
+		c.Check(got >= e.low && got <= e.high, Equals, true,
+			Commentf("%s published %v, and the server said between %v and %v around the scrape",
+				e.metric, got, e.low, e.high))
+	}
+
+	// A disabled subscription keeps its row in the view with the pid, both
+	// positions and all three times NULL. Publishing zero for those would read
+	// as a subscription sitting at the start of the log having received
+	// nothing, which is not what a stopped worker means. Nothing reaches this
+	// path unless a subscription exists to disable, so it had never run.
+	_, err = otherServer.db.Exec(`ALTER SUBSCRIPTION ` + sub + ` DISABLE`)
+	c.Assert(err, IsNil)
+
+	var stopped int
+	deadline = time.Now().Add(60 * time.Second)
+	for time.Now().Before(deadline) {
+		c.Assert(admin.db.QueryRow(`SELECT count(*) FROM pg_stat_subscription
+			WHERE subname = $1 AND pid IS NULL`, sub).Scan(&stopped), IsNil)
+		if stopped == 1 {
+			break
+		}
+		time.Sleep(250 * time.Millisecond)
+	}
+	c.Assert(stopped, Equals, 1,
+		Commentf("the apply worker did not stop, so the NULL path is still not being tested"))
+
+	stoppedRegistry, _, err := makeRegistry(context.Background(), strings.Split(dsn, ","),
+		semaphore.NewWeighted(limits.Connections), map[string]prometheus.Collector{},
+		Filters{EnablePostgresCollector: true}, limits, querycache.New(), NewStores(),
+		dbselect.Absent(), dbselect.Absent())
+	c.Assert(err, IsNil)
+	stoppedFamilies, err := stoppedRegistry.Gather()
+	c.Assert(err, IsNil)
+
+	stoppedByName := map[string]*dto.MetricFamily{}
+	for _, f := range stoppedFamilies {
+		stoppedByName[f.GetName()] = f
+	}
+	for _, name := range []string{
+		"pg_stat_subscription_received_lsn_bytes",
+		"pg_stat_subscription_latest_end_lsn_bytes",
+		"pg_stat_subscription_last_msg_send_time_seconds",
+		"pg_stat_subscription_last_msg_receipt_time_seconds",
+		"pg_stat_subscription_latest_end_time_seconds",
+	} {
+		family, present := stoppedByName[name]
+		if !present {
+			continue
+		}
+		for _, m := range family.GetMetric() {
+			for _, l := range m.GetLabel() {
+				if l.GetName() == "subname" && l.GetValue() == sub {
+					c.Errorf("%s published %v for a disabled subscription, so a worker that is not running reads as a measured value",
+						name, m.GetGauge().GetValue())
+				}
+			}
+		}
+	}
+}
+
 // TestPublicationCollectorCoversEveryDatabase is the scope claim, which the
 // test above cannot make.
 //
