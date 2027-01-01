@@ -1,5 +1,23 @@
 ## [Unreleased]
 
+* [CHANGE] The eight `pg_statio_user_tables` block counters go back to the
+  `blks` spelling their columns use:
+  `pg_statio_user_tables_heap_blocks_read` becomes
+  `pg_statio_user_tables_heap_blks_read`, and the same for `heap_blks_hit`,
+  `idx_blks_read`, `idx_blks_hit`, `toast_blks_read`, `toast_blks_hit`,
+  `tidx_blks_read` and `tidx_blks_hit`. This applies the naming convention
+  settled on 2026-12-30: a metric is named for the view and the column it
+  reads, and the exporter keeps PostgreSQL's spelling. `pg_statio_user_indexes`
+  already published `idx_blks_read` and `idx_blks_hit`, so the two families
+  now agree. Anyone who moved a dashboard to a `blocks` name moves it back.
+  Anyone who did not was reading the `blks` name from `queries-lr.yaml` until
+  it was removed on 2026-12-31, and gets it from the collector instead.
+* [BUGFIX] A removal row in `docs/breaking-changes.md` could name a
+  replacement metric that nothing publishes, and every check passed, because
+  the checks match a row by the name being retired and never read the rest of
+  it. `TestEveryRenameTargetIsPublished` now reads the other end of every
+  such row.
+
 * [CHANGE] `queries-mr.yaml` no longer ships. It published three metrics.
   `pg_postmaster_start_time_seconds` and `pg_database_size_bytes` are
   published by the `postmaster` and `database` collectors under the same

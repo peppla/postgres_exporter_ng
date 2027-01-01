@@ -66,16 +66,15 @@ pg_custom_replication_slots_confirmed_flush_lsn_bytes -> pg_replication_slots_co
 ```
 
 ```
-pg_statio_user_tables_heap_blks_hit    ->  pg_statio_user_tables_heap_blocks_hit
-pg_statio_user_tables_heap_blks_read   ->  pg_statio_user_tables_heap_blocks_read
-pg_statio_user_tables_idx_blks_hit     ->  pg_statio_user_tables_idx_blocks_hit
-pg_statio_user_tables_idx_blks_read    ->  pg_statio_user_tables_idx_blocks_read
-pg_statio_user_tables_toast_blks_hit   ->  pg_statio_user_tables_toast_blocks_hit
-pg_statio_user_tables_toast_blks_read  ->  pg_statio_user_tables_toast_blocks_read
-pg_statio_user_tables_tidx_blks_hit    ->  pg_statio_user_tables_tidx_blocks_hit
-pg_statio_user_tables_tidx_blks_read   ->  pg_statio_user_tables_tidx_blocks_read
 pg_replication_lag                     ->  pg_replication_lag_seconds
 ```
+
+Updated 2027-01-01. Eight `pg_statio_user_tables` renames used to head this
+list, each turning a `_blks_` name into a `_blocks_` one. They are gone
+because they never happened. The convention Pep settled on 2026-12-30 names a
+metric for the view and the column it reads, keeping PostgreSQL's spelling,
+and the column is `heap_blks_read`. The collector publishes the `_blks_` name
+now, which is the name `queries-lr.yaml` published before it was removed.
 
 ## queries-lr.yaml, removed 2026-12-31
 
@@ -305,7 +304,7 @@ coverage has a tested replacement. For each namespace above that means the
 replacement publishes the same measurement, on the same versions, with labels
 that identify the same thing, and has a test that fails when it does not.
 
-The renames are the part that cannot be done silently. `_blks_` to `_blocks_`,
+The renames are the part that cannot be done silently.
 `pg_replication_lag` to `pg_replication_lag_seconds` and
 `pg_custom_database_size_custom_bytes` to `pg_database_size_bytes` each break
 every dashboard and alert that uses the old name, and nothing in the exposition

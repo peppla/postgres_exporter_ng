@@ -338,6 +338,19 @@ Updated 2026-12-29. The last pair has happened. `queries-mr.yaml` is removed,
 so nothing publishes `pg_replication_lag` any more. The eight above it are
 still pending, because `queries-lr.yaml` still ships.
 
+Undone 2027-01-01. The eight `blks` renames never happen. Pep settled the
+naming convention on 2026-12-30: a metric is named for the view and the column
+it reads, and the exporter keeps PostgreSQL's spelling. The column is
+`heap_blks_read`, so the metric is `pg_statio_user_tables_heap_blks_read`, and
+the collector now publishes that. `queries-lr.yaml` was removed on 2026-12-31
+publishing the same eight names, so nothing changed for anyone reading them.
+The arrow list above is kept as the record of what was planned, and the only
+pair in it that happened is the last.
+
+The Go identifiers in the collector read `statioUserTablesHeapBlksRead` and
+always did. Only the published strings had been changed, so the code never
+agreed with what it exposed.
+
 Updated 2026-12-31. The eight have happened too. `queries-lr.yaml` is removed,
 so nothing publishes the `_blks_` names any more. Every rename in this block
 is now complete, which is why the pending half of
@@ -645,14 +658,14 @@ went.
 | `pg_stat_user_tables_autovacuum_count` | the duplicate copy goes, the `stat_user_tables` collector publishes the same name |
 | `pg_stat_user_tables_analyze_count` | the duplicate copy goes, the `stat_user_tables` collector publishes the same name |
 | `pg_stat_user_tables_autoanalyze_count` | the duplicate copy goes, the `stat_user_tables` collector publishes the same name |
-| `pg_statio_user_tables_heap_blks_read` | renamed to `pg_statio_user_tables_heap_blocks_read` |
-| `pg_statio_user_tables_heap_blks_hit` | renamed to `pg_statio_user_tables_heap_blocks_hit` |
-| `pg_statio_user_tables_idx_blks_read` | renamed to `pg_statio_user_tables_idx_blocks_read` |
-| `pg_statio_user_tables_idx_blks_hit` | renamed to `pg_statio_user_tables_idx_blocks_hit` |
-| `pg_statio_user_tables_toast_blks_read` | renamed to `pg_statio_user_tables_toast_blocks_read` |
-| `pg_statio_user_tables_toast_blks_hit` | renamed to `pg_statio_user_tables_toast_blocks_hit` |
-| `pg_statio_user_tables_tidx_blks_read` | renamed to `pg_statio_user_tables_tidx_blocks_read` |
-| `pg_statio_user_tables_tidx_blks_hit` | renamed to `pg_statio_user_tables_tidx_blocks_hit` |
+| `pg_statio_user_tables_heap_blks_read` | the duplicate copy goes, the `statio_user_tables` collector publishes the same name |
+| `pg_statio_user_tables_heap_blks_hit` | the duplicate copy goes, the `statio_user_tables` collector publishes the same name |
+| `pg_statio_user_tables_idx_blks_read` | the duplicate copy goes, the `statio_user_tables` collector publishes the same name |
+| `pg_statio_user_tables_idx_blks_hit` | the duplicate copy goes, the `statio_user_tables` collector publishes the same name |
+| `pg_statio_user_tables_toast_blks_read` | the duplicate copy goes, the `statio_user_tables` collector publishes the same name |
+| `pg_statio_user_tables_toast_blks_hit` | the duplicate copy goes, the `statio_user_tables` collector publishes the same name |
+| `pg_statio_user_tables_tidx_blks_read` | the duplicate copy goes, the `statio_user_tables` collector publishes the same name |
+| `pg_statio_user_tables_tidx_blks_hit` | the duplicate copy goes, the `statio_user_tables` collector publishes the same name |
 | `pg_custom_database_size_custom_bytes` | replaced by `pg_database_size_bytes` |
 
 Nineteen of the twenty-eight were already published by the `stat_user_tables`
