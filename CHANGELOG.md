@@ -1,5 +1,20 @@
 ## [Unreleased]
 
+* [BUGFIX] The `stat_subscription` collector is tested. It had no test of any
+  kind. `pg_stat_subscription` is empty unless the cluster has a subscription
+  and nothing in the fixture created one, so every assertion the suite made
+  about this collector was an assertion that it published nothing, and the row
+  loop, the labels and all five descriptors had never run. Swapping two scan
+  targets, so each position was published under the other's name, left the
+  whole suite green. A stub row now pins each of the five values to its own
+  descriptor and the three labels to their own columns, and an integration
+  test builds a real subscription between two databases of one cluster and
+  brackets every published value against what the server reported either side
+  of the scrape. A second phase disables the subscription, which leaves the
+  row in the view with every value NULL, and checks that nothing is published
+  for it: zero there would read as a subscription sitting at the start of the
+  log rather than a worker that is not running. No metric changes.
+
 * [CHANGE] `queries-mr.yaml` no longer ships. It published three metrics.
   `pg_postmaster_start_time_seconds` and `pg_database_size_bytes` are
   published by the `postmaster` and `database` collectors under the same
